@@ -243,6 +243,13 @@ def size_image_request_for_project(
             "width": max(width, round(width * factor)),
             "height": max(height, round(height * factor)),
         }
+        if kind != "ui" and factor > 1:
+            # Unity derives the world footprint from pixel size / PPU. Keep
+            # that footprint stable when requesting a sharper source image.
+            new_spec["pixels_per_unit"] = max(
+                1,
+                round(int(spec["pixels_per_unit"]) * new_spec["width"] / width),
+            )
         assets.append({**item, "generation_spec": new_spec})
         measurements[asset_id] = {
             "observed_size": list(observed) if observed else None,

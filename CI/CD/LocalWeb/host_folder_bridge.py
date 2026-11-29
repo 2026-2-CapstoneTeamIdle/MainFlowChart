@@ -455,6 +455,8 @@ def publish_imported_revision(
         marker = _read_mapping(project_id, workspace_root)
         if marker is None:
             return None
+        if marker.get("cancelled_revision_version") == version:
+            raise ValueError("취소된 수정 버전은 원본에 반영할 수 없습니다.")
         pending = _pending_publish(project_id, workspace_root)
         if marker.get("published_revision_version") != version:
             queued = json.loads(pending.read_text(encoding="utf-8")) if pending.is_file() else None
@@ -474,6 +476,26 @@ def publish_imported_revision(
         return source
 
 
+def cancel_pending_publication(
+    project_id: str, version: str, workspace_root: Path = WORKSPACE_ROOT
+) -> None:
+    """Discard a failed source publish without removing the validated workspace copy."""
+    with SYNC_LOCK:
+        marker = _read_mapping(project_id, workspace_root)
+        pending = _pending_publish(project_id, workspace_root)
+        if marker is None or not pending.is_file():
+            raise ValueError("취소할 원본 반영 요청이 없습니다.")
+        queued = json.loads(pending.read_text(encoding="utf-8"))
+        if not isinstance(queued, dict) or queued.get("version") != version:
+            raise ValueError("현재 대기 중인 수정 버전과 취소 요청이 다릅니다.")
+        if not pending.with_suffix(".error.json").is_file():
+            raise ValueError("원본 반영 실패가 확인된 뒤에 취소할 수 있습니다.")
+        marker["cancelled_revision_version"] = version
+        _write_mapping(project_id, workspace_root, marker)
+        pending.unlink()
+        pending.with_suffix(".error.json").unlink(missing_ok=True)
+
+
 def publication_status(
     project_id: str, version: str, workspace_root: Path = WORKSPACE_ROOT
 ) -> dict[str, str]:
@@ -483,6 +505,8 @@ def publication_status(
             return {"status": "failed", "error": "호스트의 원본 프로젝트 연결 정보가 없습니다."}
         if marker.get("published_revision_version") == version:
             return {"status": "synced"}
+        if marker.get("cancelled_revision_version") == version:
+            return {"status": "cancelled"}
         pending = _pending_publish(project_id, workspace_root)
         if pending.is_file():
             request = json.loads(pending.read_text(encoding="utf-8"))
@@ -518,6 +542,11 @@ def flush_pending_publish(project_id: str, workspace_root: Path = WORKSPACE_ROOT
     version = request.get("version")
     if not isinstance(version, str) or not version:
         raise ValueError("원본 프로젝트 반영 요청이 올바르지 않습니다.")
+    marker = _read_mapping(project_id, workspace_root)
+    if marker is not None and marker.get("cancelled_revision_version") == version:
+        pending.unlink()
+        pending.with_suffix(".error.json").unlink(missing_ok=True)
+        return
     publish_imported_revision(project_id, version, workspace_root)
 
 
@@ -661,14 +690,22 @@ def launch_unity_editor(
         raise FileNotFoundError(
             f"Unity {version} Editor가 설치되지 않았습니다. Unity Hub에서 설치해 주세요."
         )
-    subprocess.Popen(
-        [str(editor), "-projectPath", str(project), "-buildTarget", "win64"],
-        cwd=project,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
-    )
+    process_options = {
+        "cwd": project,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        process_options["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        )
+    else:
+        process_options["start_new_session"] = True
+    command = [str(editor), "-projectPath", str(project)]
+    if os.name == "nt":
+        command.extend(["-buildTarget", "win64"])
+    subprocess.Popen(command, **process_options)
     return project
 
 
@@ -712,6 +749,7 @@ class FolderBridgeHandler(BaseHTTPRequestHandler):
             "/choose-project-folder",
             "/sync-project",
             "/publication-status",
+            "/cancel-publication",
         }:
             self._respond(403, {"error": "허용되지 않은 요청입니다."}, origin)
             return
@@ -726,6 +764,14 @@ class FolderBridgeHandler(BaseHTTPRequestHandler):
                 if not isinstance(project_id, str) or not isinstance(version, str):
                     raise ValueError("원본 반영 상태 요청이 올바르지 않습니다.")
                 self._respond(200, publication_status(project_id, version), origin)
+                return
+            if self.path == "/cancel-publication":
+                project_id = payload.get("project_id") if isinstance(payload, dict) else None
+                version = payload.get("version") if isinstance(payload, dict) else None
+                if not isinstance(project_id, str) or not isinstance(version, str):
+                    raise ValueError("원본 반영 취소 요청이 올바르지 않습니다.")
+                cancel_pending_publication(project_id, version)
+                self._respond(200, {"status": "cancelled"}, origin)
                 return
             if self.path == "/sync-project":
                 project_id = payload.get("project_id") if isinstance(payload, dict) else None
@@ -762,6 +808,11 @@ class FolderBridgeHandler(BaseHTTPRequestHandler):
                         "project_id": project_id,
                         "imported_copy": imported_source(project_id) is not None,
                         "pending_publish": _pending_publish(project_id, WORKSPACE_ROOT).is_file(),
+                        "cancelled_revision_version": (
+                            (_read_mapping(project_id, WORKSPACE_ROOT) or {}).get(
+                                "cancelled_revision_version"
+                            )
+                        ),
                     },
                     origin,
                 )

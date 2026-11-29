@@ -22,6 +22,20 @@ test("imported revision waits for the host publication receipt", async () => {
   assert.equal(rendered[0].source_sync_status, "synced");
 });
 
+test("cancelled source publication leaves the workspace revision available for a new request", async () => {
+  const job = { job_id: "J", project_id: "20261129_100", revision_status: "completed", revision_messages: [{ role: "user" }, { role: "assistant" }] };
+  const version = "J:2";
+  const context = {
+    projects: [{ id: "P", jobId: "J", importedSource: true, discardedRevisionVersion: version }],
+    projectStates: new Map([["J", job]]), publishingRevisions: new Map(), failedPublications: new Map(),
+    window: {}, fetch: () => { throw Error("cancelled revision must not reach host publication"); },
+    persist() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf("  async function syncImportedProject("), source.indexOf("  function syncConversation(")), context);
+  assert.equal(await context.window.prepareImportedProject("J"), false);
+});
+
 test("revision response follows its original project after switching, including background completion", async () => {
   const original = { id: "P-A", jobId: "A", name: "Original", manuallyNamed: true };
   const job = { job_id: "A", status: "completed", revision_status: "idle" };
