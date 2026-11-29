@@ -16,22 +16,42 @@ def _request() -> AssetGenerationRequest:
                 {
                     "asset_id": "player_sprite",
                     "unity_binding_key": "asset_registry:player_sprite",
-                    "generation_spec": {"kind": "sprite", "width": 64, "height": 64},
+                    "generation_spec": {
+                        "kind": "sprite",
+                        "width": 64,
+                        "height": 64,
+                        "pixels_per_unit": 32,
+                    },
                 },
                 {
                     "asset_id": "visual_drone",
                     "unity_binding_key": "scene_object_prefix:Drone_",
-                    "generation_spec": {"kind": "sprite", "width": 64, "height": 64},
+                    "generation_spec": {
+                        "kind": "sprite",
+                        "width": 64,
+                        "height": 64,
+                        "pixels_per_unit": 32,
+                    },
                 },
                 {
                     "asset_id": "hud_panel_frame",
                     "unity_binding_key": "ui_object_prefix:HudArt_",
-                    "generation_spec": {"kind": "ui", "width": 128, "height": 128},
+                    "generation_spec": {
+                        "kind": "ui",
+                        "width": 128,
+                        "height": 128,
+                        "pixels_per_unit": 32,
+                    },
                 },
                 {
                     "asset_id": "stage_background",
                     "unity_binding_key": "asset_registry:stage_background",
-                    "generation_spec": {"kind": "background", "width": 1024, "height": 768},
+                    "generation_spec": {
+                        "kind": "background",
+                        "width": 1024,
+                        "height": 768,
+                        "pixels_per_unit": 32,
+                    },
                 },
             ],
         },
