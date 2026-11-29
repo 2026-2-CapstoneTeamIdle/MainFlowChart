@@ -8,6 +8,18 @@ from pathlib import Path
 from typing import cast
 
 from game_pipeline.unity_project_validator import UnityProjectValidator
+from game_pipeline.visual_quality_report import (
+    DEFAULT_VISUAL_QUALITY_MODEL,
+    VISUAL_QUALITY_MODEL_ENV,
+    UnityVisualQualityCapture,
+    VisualQualityReviewer,
+    build_visual_quality_report,
+    compare_source_snapshots,
+    create_visual_quality_run_id,
+    render_visual_quality_html,
+    snapshot_project_source,
+    visual_quality_enabled,
+)
 from game_pipeline.visual_validation import (
     DEFAULT_VLM_MODEL,
     VISUAL_MODEL_ENV,
@@ -21,10 +33,12 @@ from game_pipeline.visual_validation import (
 from mainflow.ArtifactManager import ArtifactManager
 from mainflow.contracts import (
     CONTRACT_VERSION,
+    ArtifactReference,
     GameLogicDraft,
     GameValidationResult,
     LogicAnalysis,
     ParsedRequest,
+    VisualQualityReport,
     VisualValidationAgentInput,
     VisualValidationAgentOutput,
     VisualValidationResult,
@@ -97,7 +111,9 @@ class RunNodeLLMVisualTargetGenerator:
 # - 입력 파일: game/unity_project, Visual Checklist.md
 # - 출력 State: visual_validation_result(ArtifactReference)
 # - 출력 파일: validation/visual_validation_result.json,
-#   validation/visual/target.png, validation/visual/attempt_N.png
+#   validation/visual/target.png, validation/visual/attempt_N.png,
+#   validation/visual_quality/{run_id}/report.json,
+#   validation/visual_quality/{run_id}/report.html(선택)
 # - 다음 Node: final_validation
 def visual_validation_node(
     state: VisualValidationAgentInput,
@@ -140,6 +156,8 @@ def visual_validation_node(
         }
         if ui_readability is not None:
             result["ui_readability"] = ui_readability
+        quality_report = run_visual_quality_report(manager, state)
+        _attach_quality_report(result, quality_report)
         return _write_result(manager, project_id, result)
 
     image_draft_reference = state.get("image_draft")
@@ -161,6 +179,8 @@ def visual_validation_node(
                     "produced placeholders instead of real assets."
                 ),
             }
+            quality_report = run_visual_quality_report(manager, state)
+            _attach_quality_report(result, quality_report)
             return _write_result(manager, project_id, result)
 
     log("목표 화면과 Unity 캡처를 VLM으로 비교하고 최대 3회 안에서 수정합니다.")
@@ -225,7 +245,137 @@ def visual_validation_node(
         }
     if ui_readability is not None:
         result["ui_readability"] = ui_readability
+    quality_report = run_visual_quality_report(manager, state)
+    _attach_quality_report(result, quality_report)
     return _write_result(manager, project_id, result)
+
+
+def run_visual_quality_report(
+    manager: ArtifactManager,
+    state: VisualValidationAgentInput,
+) -> dict[str, ArtifactReference] | None:
+    """Create a read-only UI/sprite/animation report independently of target comparison."""
+    if not visual_quality_enabled():
+        return None
+
+    project_id = state["project_id"]
+    run_id = create_visual_quality_run_id()
+    artifact_root = f"visual_quality/{run_id}"
+    log("Unity 화면 31장을 캡처해 UI·스프라이트 시각 품질 보고서를 만듭니다.")
+    try:
+        request_reference = state.get("parsed_request")
+        validation_reference = state.get("game_validation_result")
+        if request_reference is None or validation_reference is None:
+            raise RuntimeError(
+                "Visual quality reporting requires parsed request and game validation"
+            )
+        game_validation = manager.read_json(validation_reference)
+        if game_validation.get("status") != "passed":
+            raise RuntimeError("Visual quality reporting requires passed game validation")
+        request = cast(ParsedRequest, manager.read_json(request_reference))
+        project_root = manager.resolve_project_path(project_id, VISUAL_PROJECT_ROOT)
+        required_version = UnityProjectValidator._read_project_version(project_root)
+        editor = UnityProjectValidator.find_unity_editor(required_version)
+        if editor is None:
+            raise RuntimeError(
+                "Visual quality reporting requires a Unity Editor with graphical rendering support"
+            )
+
+        before = snapshot_project_source(project_root)
+        captures, capture_log = UnityVisualQualityCapture(
+            editor,
+            int(os.environ.get("MAINFLOW_UNITY_VALIDATION_TIMEOUT_SECONDS", "600")),
+        ).capture(project_root)
+        capture_artifacts: dict[str, ArtifactReference] = {}
+        for capture in captures:
+            reference = manager.write_bytes(
+                project_id,
+                "validation",
+                f"{artifact_root}/captures/{capture.capture_id}.png",
+                capture.png,
+                producer="visual_quality_report",
+                media_type="image/png",
+            )
+            capture_artifacts[capture.capture_id] = reference
+        manager.write_text(
+            project_id,
+            "validation",
+            f"{artifact_root}/capture.log",
+            capture_log,
+            producer="visual_quality_report",
+        )
+
+        evaluation, provider, model = VisualQualityReviewer().review(
+            captures=captures,
+            request=request,
+        )
+        source_integrity = compare_source_snapshots(
+            before,
+            snapshot_project_source(project_root),
+            project_root,
+        )
+        report = build_visual_quality_report(
+            run_id=run_id,
+            project_id=project_id,
+            request=request,
+            captures=captures,
+            capture_artifacts=capture_artifacts,
+            evaluation=evaluation,
+            provider=provider,
+            model=model,
+            source_integrity=source_integrity,
+        )
+        json_reference = manager.write_json(
+            project_id,
+            "validation",
+            f"{artifact_root}/report.json",
+            report,
+            producer="visual_quality_report",
+        )
+        html_reference = manager.write_text(
+            project_id,
+            "validation",
+            f"{artifact_root}/report.html",
+            render_visual_quality_html(report),
+            producer="visual_quality_report",
+            media_type="text/html; charset=utf-8",
+        )
+        log(
+            "시각 품질 평가를 완료했습니다: "
+            f"{report['score']:.2f}/100, {len(report['findings'])}개 finding"
+        )
+        return {"json": json_reference, "html": html_reference}
+    except Exception as error:  # noqa: BLE001 - persist optional report failures
+        failed: VisualQualityReport = {
+            "report_version": "1.0.0",
+            "status": "failed",
+            "run_id": run_id,
+            "project_id": project_id,
+            "provider": os.environ.get("LLM_VISUAL_QUALITY_PROVIDER", "local"),
+            "model": os.environ.get(VISUAL_QUALITY_MODEL_ENV, DEFAULT_VISUAL_QUALITY_MODEL),
+            "summary": f"{type(error).__name__}: {error}",
+        }
+        reference = manager.write_json(
+            project_id,
+            "validation",
+            f"{artifact_root}/report.json",
+            failed,
+            producer="visual_quality_report",
+        )
+        log(f"시각 품질 보고서를 만들지 못했습니다: {error}")
+        return {"json": reference}
+
+
+def _attach_quality_report(
+    result: VisualValidationResult,
+    references: dict[str, ArtifactReference] | None,
+) -> None:
+    if references is None:
+        return
+    result["quality_report"] = references["json"]
+    html_reference = references.get("html")
+    if html_reference is not None:
+        result["quality_report_html"] = html_reference
 
 
 def _audit_applied_ui(

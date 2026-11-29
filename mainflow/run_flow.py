@@ -131,6 +131,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip screenshot/VLM validation even when the environment enables it.",
     )
     parser.set_defaults(visual_validation=None)
+    quality_mode = parser.add_mutually_exclusive_group()
+    quality_mode.add_argument(
+        "--visual-quality-report",
+        dest="visual_quality_report",
+        action="store_true",
+        help=("Capture timed and directional Unity frames and create a read-only VLM HTML report."),
+    )
+    quality_mode.add_argument(
+        "--skip-visual-quality-report",
+        dest="visual_quality_report",
+        action="store_false",
+        help="Skip the read-only visual quality report even when the environment enables it.",
+    )
+    parser.set_defaults(visual_quality_report=None)
     return parser
 
 
@@ -202,6 +216,10 @@ def main() -> int:
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1"
     elif arguments.visual_validation is not None:
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1" if arguments.visual_validation else "0"
+    if arguments.visual_quality_report is not None:
+        os.environ["MAINFLOW_VISUAL_QUALITY_REPORT"] = (
+            "1" if arguments.visual_quality_report else "0"
+        )
 
     launcher = UnityEditorAutoLauncher.capture(ArtifactManager().workspace_root)
     try:

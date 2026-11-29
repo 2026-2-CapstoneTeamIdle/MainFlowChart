@@ -72,6 +72,49 @@ class _Repair:
 
 
 class VisualValidationTest(unittest.TestCase):
+    def test_read_only_quality_report_can_run_without_target_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = ArtifactManager(directory)
+            project_id = manager.create_project()
+            report = manager.write_json(
+                project_id,
+                "validation",
+                "visual_quality/test-run/report.json",
+                {"status": "completed", "score": 75},
+                producer="test",
+            )
+            report_html = manager.write_text(
+                project_id,
+                "validation",
+                "visual_quality/test-run/report.html",
+                "<html></html>",
+                producer="test",
+                media_type="text/html; charset=utf-8",
+            )
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "MAINFLOW_VISUAL_VALIDATION": "0",
+                        "MAINFLOW_VISUAL_QUALITY_REPORT": "1",
+                    },
+                    clear=True,
+                ),
+                patch("mainflow.nodes.visual_validation.ArtifactManager", return_value=manager),
+                patch(
+                    "mainflow.nodes.visual_validation.run_visual_quality_report",
+                    return_value={"json": report, "html": report_html},
+                ),
+            ):
+                reference = visual_validation_node({"project_id": project_id})[
+                    "visual_validation_result"
+                ]
+
+            result = manager.read_json(reference)
+            self.assertEqual(result["status"], "skipped")
+            self.assertEqual(result["quality_report"], report)
+            self.assertEqual(result["quality_report_html"], report_html)
+
     def test_disabled_vlm_still_audits_hud_after_real_image_application(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = ArtifactManager(directory)

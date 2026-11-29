@@ -111,6 +111,59 @@ Unity Linux Editor, WebGL Build Support와 Xvfb를 포함하며, 컨테이너에
 
 비활성 실행도 `visual_validation_result.json`에 `mode=disabled`, `status=skipped`를 남긴다.
 
+## 읽기 전용 Visual Quality Report
+
+목표 이미지 비교와 자동 수정이 필요하지 않고, 완성된 게임의 UI·스프라이트·애니메이션을
+보고서로만 평가하려면 별도 옵션을 사용한다.
+
+```powershell
+uv run --locked python -m mainflow.run_flow `
+  --skip-visual-validation `
+  --visual-quality-report `
+  --image-style "Pixel Art" --mood-style "Fantasy" `
+  --genre "뱀서류" --viewpoint "탑다운" `
+  --condition "플레이어가 몰려오는 적을 피하며 성장한다."
+```
+
+이 모드는 다음 순서로 실행한다.
+
+1. Unity Play Mode에서 3초·5초·10초 화면을 캡처한다.
+2. 테스트 입력으로 위·오른쪽·아래·왼쪽을 적용하고 방향당 7장, 총 28장의 연속 프레임을
+   캡처한다.
+3. 총 31장과 `Visual Quality Checklist.md`, 사용자 요청을 VLM에 전달한다.
+4. UI, Sprites & Tiles, Sprite Animation Continuity를 1~5점으로 평가한다.
+5. 가중 리커트 점수, 100점 환산 점수, finding과 근거 캡처를 JSON·HTML로 저장한다.
+6. 평가 전후 `Assets`, `Packages`, `ProjectSettings` 해시를 비교해 게임 소스가 수정되지
+   않았음을 기록한다.
+
+이미 생성과 기능 검증을 마친 프로젝트는 전체 파이프라인을 다시 실행하지 않고 다음 명령으로
+평가할 수 있다. 해당 프로젝트에는 이 버전의 `VisualQualityCaptureTests`가 포함되어 있어야 한다.
+
+```powershell
+uv run --locked python -m mainflow.run_visual_quality_report `
+  --project-id 20261129_01
+```
+
+환경 변수는 다음과 같다.
+
+- `MAINFLOW_VISUAL_QUALITY_REPORT=1`: 보고서 기능 활성화
+- `LLM_VISUAL_QUALITY_PROVIDER`: `local`, `openai`, `vastai`
+- `LLM_VISUAL_QUALITY_MODEL`: 기본 `qwen3-vl-4b-instruct-q4-k-m`
+- `LLM_VISUAL_QUALITY_MAX_TOKENS`: 기본 4096, 허용 범위 1024~8192
+- `LLM_VISUAL_QUALITY_RESPONSE_ATTEMPTS`: JSON 형식 재시도, 기본 2회
+
+`--visual-quality-report`는 기존 `--visual-validation`과 독립적이다. 두 기능을 함께 켤 수
+있다. 둘 다 활성화하면 기존 목표 이미지 비교·수정이 끝난 후 Quality Report를 만든다.
+Quality Report의 점수는 자동 수정이나 최종 통과 판정에 사용하지 않는다. 동일한 게임도
+캡처 시점과 VLM 판단에 따라 점수가 달라질 수 있으므로 사람의 최종 검토를 대체하지 않는다.
+
+추가 결과 파일은 다음과 같다.
+
+- `validation/visual_quality/{run_id}/captures/*.png`: 정적 3장과 방향 전환 28장
+- `validation/visual_quality/{run_id}/capture.log`: Unity Test Framework 캡처 로그
+- `validation/visual_quality/{run_id}/report.json`: 점수, 항목별 근거, finding, 소스 무결성
+- `validation/visual_quality/{run_id}/report.html`: 캡처와 결함 박스를 포함한 열람용 보고서
+
 ## 실제 통합 검증 기록
 
 2026-10-30에 Windows Unity 6000.3.20f1과 LocalAI v4.11.0에서 다음을 확인했다.

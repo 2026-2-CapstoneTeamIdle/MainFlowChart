@@ -833,6 +833,46 @@ class VisualValidationAttempt(TypedDict):
     feature_checklist_passed: bool | None
 
 
+class VisualQualityCriterionResult(TypedDict):
+    id: str
+    category: str
+    name: str
+    weight: float
+    rating: float
+    reason: str
+    evidence: list[str]
+
+
+class VisualQualityFinding(TypedDict, total=False):
+    id: str
+    criterion_id: str
+    severity: Literal["low", "medium", "high"]
+    message: str
+    recommendation: str
+    evidence: list[str]
+    box: dict[str, object]
+
+
+class VisualQualityReport(TypedDict, total=False):
+    report_version: Literal["1.0.0"]
+    status: Literal["completed", "failed", "skipped"]
+    run_id: str
+    project_id: str
+    provider: str
+    model: str
+    score: float
+    weighted_likert: float
+    evaluated_weight_percent: float
+    category_scores: dict[str, float]
+    summary: str
+    criteria: list[VisualQualityCriterionResult]
+    mood: dict[str, object]
+    findings: list[VisualQualityFinding]
+    captures: list[dict[str, object]]
+    source_integrity: dict[str, object]
+    limitations: list[str]
+
+
 class VisualValidationResult(TypedDict):
     report_version: Literal["1.0.0"]
     contract_version: ContractVersion
@@ -844,6 +884,8 @@ class VisualValidationResult(TypedDict):
     target_image: ArtifactReference | None
     summary: str
     ui_readability: NotRequired[dict[str, object]]
+    quality_report: NotRequired[ArtifactReference]
+    quality_report_html: NotRequired[ArtifactReference]
 
 
 # ---------------------------------------------------------------------------

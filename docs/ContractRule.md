@@ -185,7 +185,7 @@ Play Mode 검증은 `UNITY_PLAYTEST_METRICS` JSON 로그로 완료 여부, 경�
 | `validate_image` | 요청, 이미지 에셋 요청, 이미지 draft, 선택적 에셋 기준 | `image_validation_result` | validation 결과. 별도 기준이 없으면 기본 기준 사용 |
 | `validate_sound` | 요청, 사운드 에셋 요청, 사운드 draft, 선택적 에셋 기준 | `sound_validation_result` | validation 결과. 별도 기준이 없으면 기본 기준 사용 |
 | `apply_assets_to_game` | 세 draft와 이미지·사운드 검증 결과 | `integrated_game` | 통합 게임 |
-| `visual_validation` | 요청·LogicAnalysis·게임 draft·게임 검증, 운영 그래프에서는 통합 게임 | `visual_validation_result` | 검증 전용 목표 화면, 회차별 Unity 캡처, VLM 판정과 수정 기록 |
+| `visual_validation` | 요청·LogicAnalysis·게임 draft·게임 검증, 운영 그래프에서는 통합 게임 | `visual_validation_result` | 검증 전용 목표 화면, 회차별 Unity 캡처, VLM 판정과 수정 기록. 선택적으로 읽기 전용 Visual Quality JSON·HTML 참조 포함 |
 | `final_validation` | `parsed_request`, `logic_analysis`, 게임 draft, 게임·이미지·사운드·시각 검증 결과, 통합 게임 | `final_validation_result` | 최종 검증 결과와 통과한 Unity 프로젝트 ZIP |
 | `game_quality_validator` | 전체 요구사항, draft, 게임·이미지·사운드·시각·최종 검증 결과, 통합 게임 | `game_validator_ai_result` | 독립 AI 품질 평가 |
 

@@ -226,6 +226,10 @@ LLM이 MCP로 Unity 소스 등 생성 중인 작업 파일을 수정할 때도 `
 - `validation/visual_target_source_*.png`: `run_node_llm`이 직접 만든 비교 전용 원본. 게임 에셋
   manifest 또는 Unity 적용 입력으로 사용하지 않는다.
 - `validation/visual/target.png`, `attempt_N.png`: 목표 화면과 회차별 실제 Unity 캡처.
+- `validation/visual_quality/{run_id}/captures/*.png`: 읽기 전용 VLM 품질 평가에 사용한 3·5·10초
+  화면과 네 방향 연속 프레임 28장.
+- `validation/visual_quality/{run_id}/report.json`, `report.html`: UI·스프라이트·타일·애니메이션의
+  가중 리커트 점수, 캡처 근거, finding과 평가 전후 Unity 소스 무결성 기록.
 - `validation/game_validator_ai_result.json`: 완성된 게임에 대한 독립 Validator AI의 요구사항
   충족도, 품질 점수, 근거, 수정 권고.
 - `validation/project_context_review_attempt_N.json`: Unity 실행 전 문맥 검수의 제한된 재시도별
