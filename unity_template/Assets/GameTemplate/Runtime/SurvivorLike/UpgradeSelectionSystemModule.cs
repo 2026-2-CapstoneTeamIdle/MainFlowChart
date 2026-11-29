@@ -27,6 +27,8 @@ namespace TeamIdle.GameTemplate.SurvivorLike
 
         public IReadOnlyList<UpgradeChoice> CurrentChoices => currentChoices;
 
+        public IReadOnlyList<UpgradeDefinition> UpgradePool => upgradePool;
+
         public event Action<IReadOnlyList<UpgradeChoice>> ChoicesPresented;
 
         public event Action<UpgradeChoice> Selected;

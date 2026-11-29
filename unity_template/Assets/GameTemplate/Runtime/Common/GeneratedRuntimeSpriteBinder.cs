@@ -80,10 +80,7 @@ namespace TeamIdle.GameTemplate.Common
                     SpriteBinding selected = null;
                     foreach (var binding in bindings)
                     {
-                        if (
-                            binding.sprite == null
-                            || !MatchesPrefix(renderer.transform, binding.objectPrefix)
-                        )
+                        if (binding.sprite == null || !MatchesBinding(renderer.transform, binding))
                         {
                             continue;
                         }
@@ -117,8 +114,11 @@ namespace TeamIdle.GameTemplate.Common
                         }
                         if (animator.runtimeAnimatorController != selected.animationController)
                         {
+                            AssignAspectFitSprite(renderer, selected.sprite);
                             animator.runtimeAnimatorController = selected.animationController;
+                            renderer.color = Color.white;
                         }
+                        animator.enabled = true;
                         if (driver == null)
                         {
                             driver =
@@ -138,12 +138,44 @@ namespace TeamIdle.GameTemplate.Common
                         }
                         if (renderer.sprite != selected.sprite)
                         {
-                            renderer.sprite = selected.sprite;
+                            AssignAspectFitSprite(renderer, selected.sprite);
                             renderer.color = Color.white;
                         }
                     }
                 }
             }
+        }
+
+        private static void AssignAspectFitSprite(SpriteRenderer renderer, Sprite sprite)
+        {
+            var previous = renderer.sprite;
+            var natural = (Vector2)sprite.bounds.size;
+            var scale = renderer.transform.lossyScale;
+            var scaleX = Mathf.Abs(scale.x);
+            var scaleY = Mathf.Abs(scale.y);
+            if (natural.x <= 0f || natural.y <= 0f || scaleX <= 0f || scaleY <= 0f)
+            {
+                renderer.sprite = sprite;
+                return;
+            }
+
+            var previousSize =
+                previous == null ? natural
+                : renderer.drawMode == SpriteDrawMode.Simple ? (Vector2)previous.bounds.size
+                : renderer.size;
+            var box = new Vector2(previousSize.x * scaleX, previousSize.y * scaleY);
+            var fit =
+                previous == null
+                    ? Mathf.Min(scaleX, scaleY)
+                    : Mathf.Min(box.x / natural.x, box.y / natural.y);
+            renderer.sprite = sprite;
+            if (previous == null && Mathf.Abs(scaleX - scaleY) <= 0.001f)
+            {
+                renderer.drawMode = SpriteDrawMode.Simple;
+                return;
+            }
+            renderer.drawMode = SpriteDrawMode.Sliced;
+            renderer.size = new Vector2(natural.x * fit / scaleX, natural.y * fit / scaleY);
         }
 
         private static void ApplyTiledBackground(SpriteRenderer source, Sprite sprite)
@@ -186,6 +218,32 @@ namespace TeamIdle.GameTemplate.Common
                 current = current.parent;
             }
             return false;
+        }
+
+        private static bool MatchesBinding(Transform current, SpriteBinding binding)
+        {
+            if (binding.assetId != "player_sprite" || binding.objectPrefix != "Player")
+            {
+                return MatchesPrefix(current, binding.objectPrefix);
+            }
+
+            // An attack effect may be parented to Player. Only the player's own
+            // renderer (or its immediate art child) should inherit player art.
+            if (
+                current.name == "Player"
+                || current.name.StartsWith("Player_", StringComparison.Ordinal)
+            )
+            {
+                return true;
+            }
+
+            var parent = current.parent;
+            return parent != null
+                && (
+                    parent.name == "Player"
+                    || parent.name.StartsWith("Player_", StringComparison.Ordinal)
+                )
+                && (current.name == "Art" || current.name == "Visual" || current.name == "Sprite");
         }
     }
 }

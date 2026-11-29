@@ -122,6 +122,12 @@ namespace TeamIdle.GameTemplate.Editor
                 moduleRoot,
                 GameObject.Find("GeneratedGame").transform
             );
+            if (config.Genre == "Platformer")
+            {
+                PrefabSceneAssembler.EnsurePlatformerSpawnClearance(
+                    GameObject.Find("GeneratedGame").transform
+                );
+            }
 
             // Importing prefabs may reload the asset again. Bind the current handle only
             // after all imports, immediately before serializing the scene.

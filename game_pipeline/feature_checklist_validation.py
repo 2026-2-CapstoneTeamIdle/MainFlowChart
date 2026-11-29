@@ -415,7 +415,11 @@ class FeatureChecklistWorkflow:
         test_regenerations = 0
         for attempt in range(self.max_retries + 3):
             results, run_log = self._run_tests(
-                project_root, checklist, excluded_static_feature_ids=excluded_static_feature_ids
+                project_root,
+                checklist,
+                excluded_static_feature_ids=excluded_static_feature_ids,
+                evidence_root=workspace_root / "validation" / "feature_checklists" / "nunit",
+                attempt_index=attempt + 1,
             )
             combined_log += f"\n--- FEATURE CHECKLIST ATTEMPT {attempt} ---\n{run_log}"
             final_results = results
@@ -641,6 +645,59 @@ class FeatureChecklistWorkflow:
         if not 1 <= attempts <= 3:
             raise ValueError("Dynamic Unity test generation attempts must be between 1 and 3")
         log = ""
+        diagnostic_root = workspace_root / "validation" / "dynamic_test_generation"
+
+        def save_compile_diagnostics(compile_attempt: int, outcome: Any) -> str:
+            attempt_root = diagnostic_root / f"compile_attempt_{compile_attempt}"
+            attempt_root.mkdir(parents=True, exist_ok=True)
+            for source_path in sorted(
+                (project_root / GENERATED_TEST_DIRECTORY).glob("GeneratedFeatureChecklist_*.cs")
+            ):
+                shutil.copy2(source_path, attempt_root / source_path.name)
+            diagnostic_path = attempt_root / "diagnostics.json"
+            diagnostic_path.write_text(
+                json.dumps(
+                    {"issues": outcome.issues, "unity_log": outcome.unity_log},
+                    ensure_ascii=False,
+                    indent=2,
+                    default=str,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return diagnostic_path.relative_to(workspace_root).as_posix()
+
+        def source_repair_feedback(feature_checklist: FeatureChecklist, diagnostics: str) -> str:
+            source_path = project_root / GENERATED_TEST_DIRECTORY / feature_checklist.test_filename
+            source_lines = source_path.read_text(encoding="utf-8").splitlines()
+            locations = re.findall(
+                rf"{re.escape(feature_checklist.test_filename)}\((\d+),(\d+)\)",
+                diagnostics,
+            )
+            if locations:
+                line_number = int(locations[0][0])
+                first = max(1, line_number - 8)
+                last = min(len(source_lines), line_number + 8)
+                excerpt = "\n".join(
+                    f"{index}: {source_lines[index - 1]}" for index in range(first, last + 1)
+                )
+            else:
+                excerpt = "\n".join(
+                    f"{index}: {line}" for index, line in enumerate(source_lines[:20], start=1)
+                )
+            compiler_lines = [
+                line.strip()
+                for line in diagnostics.splitlines()
+                if re.search(r"\berror CS\d+:", line)
+            ]
+            compiler_diagnostics = "\n".join(compiler_lines[:8]) or diagnostics[:1200]
+            return (
+                "Repair the existing generated test, preserving its checklist criteria. "
+                "The previous source failed Unity compilation. Correct the compiler error "
+                "in the affected test methods.\n"
+                f"Compiler diagnostics:\n{compiler_diagnostics}\n"
+                f"Existing source near the error:\n{excerpt}"
+            )
 
         def generate_feature_test(feature_checklist: FeatureChecklist, feedback: str = "") -> None:
             nonlocal log
@@ -767,6 +824,8 @@ class FeatureChecklistWorkflow:
                 f"attempt={compile_attempt}/{attempts}; error={last_error}",
                 project_id=project_id,
             )
+            diagnostic_path = save_compile_diagnostics(compile_attempt, compile_outcome)
+            log += f"\nSaved failed Unity test sources and diagnostics: {diagnostic_path}\n"
             if compile_attempt == attempts:
                 break
             diagnostics = last_error + "\n" + compile_outcome.unity_log[-8000:]
@@ -781,7 +840,10 @@ class FeatureChecklistWorkflow:
                     + diagnostics[:1000]
                 )
             for feature_checklist in affected:
-                generate_feature_test(feature_checklist, diagnostics)
+                generate_feature_test(
+                    feature_checklist,
+                    source_repair_feedback(feature_checklist, diagnostics),
+                )
 
         append_pipeline_error(
             "dynamic_test_compile",
@@ -791,7 +853,7 @@ class FeatureChecklistWorkflow:
         )
         raise RuntimeError(
             f"Dynamic Unity checklist tests failed to compile after {attempts} attempts: "
-            f"{last_error}"
+            f"{last_error}; saved sources: {diagnostic_path}"
         )
 
     def _run_tests(
@@ -800,6 +862,8 @@ class FeatureChecklistWorkflow:
         checklist: ProjectFeatureChecklist | None = None,
         *,
         excluded_static_feature_ids: set[str] | None = None,
+        evidence_root: Path | None = None,
+        attempt_index: int = 1,
     ) -> tuple[list[ChecklistResult], str]:
         temporary = Path(tempfile.mkdtemp(prefix="mainflow-feature-tests-"))
         results_path = temporary / "feature-checklists.xml"
@@ -863,6 +927,12 @@ class FeatureChecklistWorkflow:
                 str(error),
             )
         finally:
+            if evidence_root is not None:
+                evidence_root.mkdir(parents=True, exist_ok=True)
+                if results_path.is_file():
+                    shutil.copy2(results_path, evidence_root / f"attempt_{attempt_index}.xml")
+                if log_path.is_file():
+                    shutil.copy2(log_path, evidence_root / f"attempt_{attempt_index}.log")
             shutil.rmtree(temporary, ignore_errors=True)
 
     @staticmethod
@@ -913,7 +983,9 @@ class FeatureChecklistWorkflow:
                 feature_name = FEATURES[feature_id]
                 if result == "Inconclusive":
                     failure_kind = "infrastructure"
-            if status == "failed" and re.search(r"\b(?:SetUp|TearDown)\s*:", message):
+            if status == "failed" and re.search(
+                r"\b(?:(?:OneTime)?SetUp|(?:OneTime)?TearDown)\s*:", message
+            ):
                 stack_node = case.find("./failure/stack-trace")
                 stack = stack_node.text or "" if stack_node is not None else ""
                 if "Assets/GameTemplate/Runtime/" in stack.replace("\\", "/"):
@@ -935,6 +1007,29 @@ class FeatureChecklistWorkflow:
                         "test_source",
                     )
                 )
+        setup_failures = [
+            item
+            for item in results
+            if item.status == "failed" and item.message.startswith("OneTimeSetUp:")
+        ]
+        if (
+            len(setup_failures) > 1
+            and len(setup_failures) == len(results)
+            and len({item.message for item in setup_failures}) == 1
+            and all(item.failure_kind != "game" for item in setup_failures)
+        ):
+            return [
+                ChecklistResult(
+                    "FRAMEWORK",
+                    "Unity Test Framework",
+                    "error",
+                    f"Shared OneTimeSetUp failed for {len(setup_failures)} checklist cases: "
+                    + setup_failures[0].message
+                    + ". Inspect the saved NUnit XML and log for the first setup stack trace.",
+                    "FeatureChecklist.OneTimeSetUp",
+                    "infrastructure",
+                )
+            ]
         if not results:
             return [
                 ChecklistResult(

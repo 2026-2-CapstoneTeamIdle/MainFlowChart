@@ -29,6 +29,7 @@ from mainflow.contracts import FeatureRequirement, LogicAnalysis
 
 CHECKLIST_ITEM_COUNT = 30
 CHECKLIST_BATCH_SIZE = 10
+CONFIGURED_CHECKLIST_ITEM_COUNTS = (10, 20, 30, 40, 50)
 CHECKLIST_BATCH_COUNT = CHECKLIST_ITEM_COUNT // CHECKLIST_BATCH_SIZE
 TEST_METHOD_BATCH_SIZE = 10
 TEST_METHOD_BATCH_COUNT = CHECKLIST_ITEM_COUNT // TEST_METHOD_BATCH_SIZE
@@ -502,7 +503,9 @@ class UnityChecklistTestGenerator:
         project_root: Path,
         feedback: str = "",
     ) -> str:
-        api_contract = _runtime_api_context(project_root, checklist)
+        assets_root = project_root / "Assets"
+        index = build_project_context_index(assets_root) if assets_root.is_dir() else None
+        api_contract = _runtime_api_context(project_root, checklist, feedback=feedback, index=index)
         generated_methods: list[str] = []
         for batch_index in range(len(checklist.criteria) // TEST_METHOD_BATCH_SIZE):
             start = batch_index * TEST_METHOD_BATCH_SIZE
@@ -539,7 +542,12 @@ class UnityChecklistTestGenerator:
                     )
                 if not isinstance(source, str):
                     raise TypeError("Unity checklist test method has no source_code")
-                generated_methods.append(_validate_test_method_source(source, expected_id))
+                method_source = _validate_test_method_source(source, expected_id)
+                _validate_known_component_calls(method_source, api_contract)
+                if index is not None:
+                    _validate_unity_object_lookups(method_source, index)
+                    _validate_project_member_access(method_source, index)
+                generated_methods.append(method_source)
 
         source = _assemble_test_source(checklist, generated_methods)
         return _validate_test_source(source, checklist)
@@ -586,13 +594,22 @@ class UnityChecklistTestGenerator:
             f"names, and fixture class {checklist.test_class_name}. Return every expected id "
             "exactly once in criterion_id. "
             "Use only public APIs listed in runtime_api_contract; a missing member is nonexistent. "
+            "FindObjectOfType, FindFirstObjectByType, GetComponent, and AddComponent "
+            "require UnityEngine.Object or Component types; ordinary C# context/data classes "
+            "must be obtained from their owning component instead. "
+            "Match every required argument in the listed method signature. When previous_generation_error "
+            "contains a compiler diagnostic, correct that exact call before changing any other test. "
+            "Exercise real scene components and their production transitions rather than creating "
+            "unconnected stand-in buttons, objects, or state flags to make assertions pass. "
             "Create the minimum deterministic objects inside each method and clean them up. Tests must "
             "assert runtime behavior, not source text. "
             "For upgrade checks, exercise the actual action after selection; a changed UI label "
             "or acquired-upgrade count alone is insufficient. Do not assume a weapon type. "
             "Do not use UnityEditor, file/network/process "
             "APIs, reflection to private fields, ignored tests, Assert.Pass-only tests, or waits "
-            "longer than one frame. Keep setup and assertions concise to remain within the output "
+            "longer than one frame. If a test changes Time.timeScale, restore its original "
+            "value in a finally block; never yield WaitForFixedUpdate while timeScale is zero. "
+            "Keep setup and assertions concise to remain within the output "
             "budget. Return only the structured JSON object and no markdown.\n\n"
             f"EXPECTED_IDS={json.dumps(expected_ids, ensure_ascii=False)}\n"
             f"INPUT={json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}"
@@ -704,8 +721,11 @@ def _feature_checklist_from_dict(payload: object, default_project_id: str) -> Fe
     if not isinstance(payload, Mapping):
         raise TypeError("Stored feature checklist must be an object")
     raw_criteria = payload.get("criteria")
-    if not isinstance(raw_criteria, list) or len(raw_criteria) not in {10, 20, 30}:
-        raise ValueError("Stored feature checklist must contain 10, 20, or 30 criteria")
+    if (
+        not isinstance(raw_criteria, list)
+        or len(raw_criteria) not in CONFIGURED_CHECKLIST_ITEM_COUNTS
+    ):
+        raise ValueError("Stored feature checklist must contain 10, 20, 30, 40, or 50 criteria")
     criteria = tuple(
         ChecklistCriterion(
             criterion_id=str(item["criterion_id"]),
@@ -775,6 +795,8 @@ def _checklist_batch_focus(batch_index: int) -> list[str]:
         ["structure", "binding", "initialization", "runtime trigger", "state transition"],
         ["interaction", "edge cases", "integration", "feedback", "boundary values"],
         ["recovery", "restart", "repetition", "regression", "end-to-end consequence"],
+        ["alternate triggers", "action ordering", "state consistency", "dependency handoff"],
+        ["sustained use", "interruption", "combined behavior", "final observable outcome"],
     )
     if not 0 <= batch_index < len(focuses):
         raise ValueError("Checklist batch index is out of range")
@@ -838,6 +860,17 @@ def checklist_matches_approved_features(
 
 
 def _feature_checklist_item_count(feature: FeatureRequirement) -> int:
+    configured = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE")
+    if configured is not None:
+        try:
+            count = int(configured)
+        except ValueError as error:
+            raise ValueError(
+                "Feature checklist item count must be 10, 20, 30, 40, or 50"
+            ) from error
+        if count not in CONFIGURED_CHECKLIST_ITEM_COUNTS:
+            raise ValueError("Feature checklist item count must be 10, 20, 30, 40, or 50")
+        return count
     items = feature.get("acceptance_items")
     if not items:
         return CHECKLIST_BATCH_SIZE
@@ -895,7 +928,7 @@ def _validate_criterion(
 
 
 def _validate_test_source(source: str, checklist: FeatureChecklist) -> str:
-    normalized = source.strip()
+    normalized = source.strip().replace("UnityEngine.Assertions.Assert.", "NUnit.Framework.Assert.")
     if normalized.startswith("```"):
         raise ValueError("Generated Unity test source must not contain markdown fences")
     required_tokens = (
@@ -930,7 +963,7 @@ def _validate_test_source(source: str, checklist: FeatureChecklist) -> str:
 
 
 def _validate_test_method_source(source: str, criterion_id: str) -> str:
-    normalized = source.strip()
+    normalized = source.strip().replace("UnityEngine.Assertions.Assert.", "NUnit.Framework.Assert.")
     if not normalized or chr(96) * 3 in normalized:
         raise ValueError("Generated Unity test body must be nonempty plain C#")
     forbidden = (
@@ -989,6 +1022,10 @@ def _validate_test_method_source(source: str, criterion_id: str) -> str:
 
     if not body or not re.search(r"\bAssert\.|\bCollectionAssert\.", body):
         raise ValueError("Generated Unity test body requires an executable assertion")
+    if re.search(r"\b(?:UnityEngine\.)?Time\.timeScale\s*=", body) and not re.search(
+        r"\bfinally\s*\{", body
+    ):
+        raise ValueError("Generated Unity test must restore Time.timeScale in a finally block")
     if not re.search(r"\byield\s+(?:return|break)\b", body):
         body += "\nyield return null;"
     return (
@@ -1030,7 +1067,13 @@ def _existing_checklist_catalog(source_root: Path) -> list[dict[str, object]]:
     return catalog
 
 
-def _runtime_api_context(project_root: Path, checklist: FeatureChecklist) -> dict[str, Any]:
+def _runtime_api_context(
+    project_root: Path,
+    checklist: FeatureChecklist,
+    *,
+    feedback: str = "",
+    index: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Retrieve exact public signatures instead of serializing tens of thousands of source chars."""
 
     assets_root = project_root / "Assets"
@@ -1042,7 +1085,8 @@ def _runtime_api_context(project_root: Path, checklist: FeatureChecklist) -> dic
             "project_types": {},
             "rules": ["Use only standard Unity 2D and NUnit public APIs."],
         }
-    index = build_project_context_index(assets_root)
+    if index is None:
+        index = build_project_context_index(assets_root)
     module_types = index.get("module_types", {})
     selected_module_ids = (
         [str(module_id) for module_id in module_types] if isinstance(module_types, Mapping) else []
@@ -1057,13 +1101,210 @@ def _runtime_api_context(project_root: Path, checklist: FeatureChecklist) -> dic
             ),
         ]
     )
-    return retrieve_prompt_api_contract(
+    contract = retrieve_prompt_api_contract(
         index,
         selected_module_ids=selected_module_ids,
         requirement_text=requirement_text,
         max_module_types=8,
         max_dependency_types=8,
     )
+    # A compile diagnostic names the exact production type that the generated
+    # test called incorrectly. Always expose that type's signatures on repair,
+    # even when semantic retrieval omitted it from the first prompt.
+    type_items = {
+        str(item.get("name")): item
+        for item in index.get("types", [])
+        if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+    }
+    project_types = contract.get("project_types", {})
+    for type_contract in project_types.values():
+        type_contract["api"] = [
+            signature for signature in type_contract["api"] if signature.startswith("public ")
+        ]
+    missing_member_owner = re.findall(
+        r"'([A-Za-z_]\w*)' does not contain a definition for '[A-Za-z_]\w*'",
+        feedback,
+    )
+    referenced_methods = re.findall(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(", feedback)
+    for type_name in set(referenced_methods + [(owner, "") for owner in missing_member_owner]):
+        owner, member = type_name
+        item = type_items.get(owner)
+        if item is None or owner in project_types:
+            continue
+        signatures = [
+            str(api.get("signature"))
+            for api in item.get("members", [])
+            if isinstance(api, Mapping)
+            and api.get("access") == "public"
+            and (not member or api.get("name") == member)
+        ]
+        if signatures:
+            project_types[owner] = {
+                "namespace": item.get("namespace", ""),
+                "bases": item.get("bases", []),
+                "module_id": item.get("module_id"),
+                "api": signatures,
+            }
+    return contract
+
+
+_UNITY_COMPONENT_MEMBERS = {
+    "gameObject",
+    "transform",
+    "enabled",
+    "isActiveAndEnabled",
+    "name",
+    "tag",
+    "hideFlags",
+    "GetComponent",
+    "GetComponents",
+    "GetComponentInChildren",
+    "GetComponentsInChildren",
+    "GetComponentInParent",
+    "GetComponentsInParent",
+    "TryGetComponent",
+    "CompareTag",
+    "SendMessage",
+    "BroadcastMessage",
+}
+
+
+def _validate_unity_object_lookups(source: str, index: Mapping[str, Any]) -> None:
+    """Reject scene/component lookups for indexed plain C# types before Unity compilation."""
+
+    types = {
+        str(item.get("name")): item
+        for item in index.get("types", [])
+        if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+    }
+    unity_objects = {"Object", "Component", "Behaviour", "MonoBehaviour", "ScriptableObject"}
+    unity_components = {"Component", "Behaviour", "MonoBehaviour"}
+    for match in re.finditer(
+        r"\b(FindObjectOfType|FindFirstObjectByType|FindAnyObjectByType|"
+        r"FindObjectsOfType|FindObjectsByType|GetComponent|GetComponents|"
+        r"GetComponentInChildren|GetComponentsInChildren|GetComponentInParent|"
+        r"GetComponentsInParent|AddComponent)<([\w.]+)>",
+        source,
+    ):
+        method, qualified_type = match.groups()
+        type_name = qualified_type.rsplit(".", 1)[-1]
+        if type_name not in types:
+            continue
+        accepted_bases = unity_components if method.startswith(("Get", "Add")) else unity_objects
+        pending = [type_name]
+        visited: set[str] = set()
+        unknown_base = False
+        valid = False
+        while pending:
+            current = pending.pop()
+            if current in accepted_bases:
+                valid = True
+                break
+            if current in visited:
+                continue
+            visited.add(current)
+            definition = types.get(current)
+            if definition is None:
+                unknown_base = True
+                continue
+            pending.extend(str(base).rsplit(".", 1)[-1] for base in definition.get("bases", []))
+        if not valid and not unknown_base:
+            required = (
+                "UnityEngine.Component"
+                if method.startswith(("Get", "Add"))
+                else "UnityEngine.Object"
+            )
+            raise ValueError(
+                f"{method}<{type_name}> requires {required}; "
+                f"{type_name} is a plain C# type, so access it through its owning component"
+            )
+
+
+def _validate_project_member_access(source: str, index: Mapping[str, Any]) -> None:
+    """Catch accesses to invented public fields on indexed Unity components."""
+
+    types = {
+        str(item.get("name")): item
+        for item in index.get("types", [])
+        if isinstance(item, Mapping) and isinstance(item.get("name"), str)
+    }
+    bindings = re.findall(
+        r"\bvar\s+(\w+)\s*=\s*[^;]*?\b(?:FindObjectOfType|FindFirstObjectByType|"
+        r"GetComponent|AddComponent)<([\w.]+)>\s*\(",
+        source,
+    )
+    for variable, qualified_type in bindings:
+        type_name = qualified_type.rsplit(".", 1)[-1]
+        item = types.get(type_name)
+        if item is None:
+            continue
+        public_members = set(_UNITY_COMPONENT_MEMBERS)
+        pending = [type_name]
+        visited: set[str] = set()
+        while pending:
+            current = pending.pop()
+            if current in visited or current not in types:
+                continue
+            visited.add(current)
+            definition = types[current]
+            public_members.update(
+                str(member["name"])
+                for member in definition.get("members", [])
+                if isinstance(member, Mapping) and member.get("access") == "public"
+            )
+            pending.extend(str(base).rsplit(".", 1)[-1] for base in definition.get("bases", []))
+        for access in re.finditer(rf"\b{re.escape(variable)}\.([A-Za-z_]\w*)", source):
+            member_name = access.group(1)
+            if member_name[:1].islower() and member_name not in public_members:
+                visible = ", ".join(sorted(public_members - _UNITY_COMPONENT_MEMBERS)[:12])
+                raise ValueError(
+                    f"{type_name}.{member_name} is not a public member; "
+                    f"use the actual public API ({visible})"
+                )
+
+
+def _validate_known_component_calls(source: str, contract: Mapping[str, Any]) -> None:
+    """Reject obvious missing arguments before a costly Unity compilation pass."""
+
+    project_types = contract.get("project_types", {})
+    if not isinstance(project_types, Mapping):
+        return
+    components = re.findall(
+        r"\bvar\s+(\w+)\s*=\s*[^;]*?\.AddComponent<([\w.]+)>\s*\(",
+        source,
+    )
+    for variable, qualified_type in components:
+        type_name = qualified_type.rsplit(".", 1)[-1]
+        type_contract = project_types.get(type_name, {})
+        if not isinstance(type_contract, Mapping):
+            continue
+        required_by_member: dict[str, tuple[int, str]] = {}
+        for signature in type_contract.get("api", []):
+            match = re.match(r"public\s+\S+\s+(\w+)\(([^()]*)\)$", str(signature))
+            if not match:
+                continue
+            member, parameters = match.groups()
+            required = sum(
+                "=" not in parameter for parameter in parameters.split(",") if parameter.strip()
+            )
+            if member not in required_by_member or required < required_by_member[member][0]:
+                required_by_member[member] = (required, str(signature))
+        for member, (required, signature) in required_by_member.items():
+            calls = re.finditer(
+                rf"\b{re.escape(variable)}\.{re.escape(member)}\s*\(([^)]*)\)", source
+            )
+            for call in calls:
+                arguments = call.group(1)
+                # Nested calls need a C# parser; let Unity compile those rather than
+                # rejecting valid source from this conservative preflight.
+                if "(" in arguments:
+                    continue
+                supplied = len([argument for argument in arguments.split(",") if argument.strip()])
+                if supplied < required:
+                    raise ValueError(
+                        f"{type_name}.{member} requires {required} arguments, "
+                        f"but generated test supplied {supplied}: {signature}"
+                    )
 
 
 def _safe_path_segment(value: str) -> str:

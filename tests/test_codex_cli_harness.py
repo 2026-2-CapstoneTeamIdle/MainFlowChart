@@ -357,6 +357,30 @@ def test_needs_attention_agent_result_is_not_accepted_as_implementation(tmp_path
         )
 
 
+def test_consumed_generation_marker_does_not_block_final_host_validation(tmp_path: Path) -> None:
+    result = CodexCliResult(
+        exit_code=0,
+        elapsed_seconds=1.0,
+        final_response={
+            **_completion(),
+            "host_validation_pending": True,
+            "unresolved_requirements": [
+                "Unity host validation was not run per project instructions.",
+                "Assets/GameTemplate/Generated/GenerationRequest.json was absent in the workspace.",
+            ],
+        },
+        events=(),
+        audit_directory=tmp_path,
+    )
+    _require_agent_completion(
+        result, "final_validation repair 1", allow_host_validation_pending=True
+    )
+    with pytest.raises(RuntimeError, match="AGENT_IMPLEMENTATION_INCOMPLETE"):
+        _require_agent_completion(
+            result, "design_game_logic repair 1", allow_host_validation_pending=True
+        )
+
+
 def test_host_validation_pending_repair_runs_unity_before_acceptance(tmp_path: Path) -> None:
     project = tmp_path / "unity"
     source = project / "Assets" / "Game.cs"
@@ -591,6 +615,80 @@ def test_runner_rejects_non_jsonl_output(tmp_path: Path) -> None:
             schema=COMPLETION_SCHEMA,
             audit_directory=tmp_path / "audit",
         )
+
+
+def test_runner_reports_output_limit_without_echoing_agent_response(tmp_path: Path) -> None:
+    project = tmp_path / "unity"
+    project.mkdir()
+    executable = tmp_path / "codex.exe"
+    executable.write_bytes(b"")
+    oversized = " " * 100_000
+    events = (
+        json.dumps({"type": "item.completed", "item": {"text": oversized}})
+        + "\n"
+        + json.dumps(
+            {"type": "error", "message": "Incomplete response returned, reason: max_output_tokens"}
+        )
+        + "\n"
+    )
+    completed = subprocess.CompletedProcess([], 1, stdout=events, stderr="")
+    with (
+        patch("game_pipeline.codex_cli.runner._stream_codex_process", return_value=completed),
+        pytest.raises(RuntimeError, match="^CODEX_OUTPUT_LIMIT:") as failure,
+    ):
+        CodexCliRunner(_settings(executable)).run(
+            project_root=project,
+            prompt="repair",
+            schema=COMPLETION_SCHEMA,
+            audit_directory=tmp_path / "audit",
+        )
+    assert len(str(failure.value)) < 200
+
+
+def test_unity_repair_retries_compactly_after_codex_output_limit(tmp_path: Path) -> None:
+    project = tmp_path / "unity"
+    source = project / "Assets" / "Game.cs"
+    source.parent.mkdir(parents=True)
+    source.write_text("original", encoding="utf-8")
+    runner = MagicMock()
+
+    def run_repair(**kwargs):
+        if runner.run.call_count == 1:
+            source.write_text("partial", encoding="utf-8")
+            raise RuntimeError("CODEX_OUTPUT_LIMIT: response exceeded its output token limit")
+        assert source.read_text(encoding="utf-8") == "original"
+        assert "compact JSON completion" in kwargs["prompt"]
+        source.write_text("repaired", encoding="utf-8")
+        return CodexCliResult(0, 1.0, _completion(), (), tmp_path)
+
+    runner.run.side_effect = run_repair
+    harness = CodexGameHarness(
+        _settings(tmp_path / "codex.exe"), audit_root=tmp_path / "audit", runner=runner
+    )
+    failed = UnityValidationOutcome(
+        issues=[
+            {"code": "UNITY_BATCH_VALIDATION_FAILED", "severity": "error", "message": "UI missing"}
+        ],
+        unity_log="Required generated scene object is missing: GeneratedGame/UI",
+    )
+    with (
+        patch("game_pipeline.codex_cli.harness.UnityProjectValidator") as validator,
+        patch(
+            "game_pipeline.codex_cli.harness._normalize_windows_project_permissions",
+            return_value={"status": "normalized"},
+        ),
+    ):
+        validator.return_value.validate.side_effect = [failed, UnityValidationOutcome()]
+        outcome, repairs, _ = harness._run_validation_repair_loop(
+            project_root=project,
+            draft={"status": "generated"},
+            request={"genre": "SurvivorLike", "condition": "survive"},
+            phase="design_game_logic",
+        )
+    assert outcome.status == "passed"
+    assert len(repairs) == 1
+    assert runner.run.call_count == 2
+    assert source.read_text(encoding="utf-8") == "repaired"
 
 
 def test_streaming_runner_emits_curated_progress_and_keeps_jsonl(
