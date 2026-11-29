@@ -162,6 +162,24 @@ class DynamicFeatureChecklistTest(unittest.TestCase):
             index,
         )
 
+    def test_component_interface_lookup_is_allowed_but_add_is_rejected(self) -> None:
+        index = {"types": [{"name": "IHealth", "kind": "interface", "bases": []}]}
+        _validate_unity_object_lookups("var health = player.GetComponent<IHealth>();", index)
+        _validate_unity_object_lookups("player.TryGetComponent<IHealth>(out var health);", index)
+        with self.assertRaisesRegex(ValueError, "AddComponent<IHealth>"):
+            _validate_unity_object_lookups("player.AddComponent<IHealth>();", index)
+
+    def test_generic_parameter_commas_do_not_inflate_required_arity(self) -> None:
+        contract = {
+            "project_types": {
+                "Inventory": {"api": ["public bool TrySpend(Dictionary<string, float> prices)"]}
+            }
+        }
+        source = "var inventory = player.AddComponent<Inventory>(); "
+        _validate_known_component_calls(source + "inventory.TrySpend(prices);", contract)
+        with self.assertRaisesRegex(ValueError, "requires 1 arguments"):
+            _validate_known_component_calls(source + "inventory.TrySpend();", contract)
+
     def test_configured_fifty_checks_generate_and_reload(self) -> None:
         class CriterionClient:
             def __init__(self) -> None:

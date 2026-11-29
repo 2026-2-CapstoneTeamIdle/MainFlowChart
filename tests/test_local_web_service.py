@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -844,6 +846,44 @@ def test_pending_revision_publishes_without_browser_and_is_idempotent(tmp_path):
     with pytest.raises(ValueError, match="수정 버전"):
         bridge.publish_imported_revision(project_id, "obsolete:1", workspace)
     assert original.read_text() == "later Unity Editor edit"
+
+
+def test_failed_imported_publish_can_be_cancelled_without_losing_workspace_copy(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_cancel", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    original = source / "Assets" / "Game.cs"
+    original.write_text("initial")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent revision")
+    original.write_text("Editor change")
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+    bridge.process_pending_publications(workspace)
+    assert pending.is_file()
+    assert pending.with_suffix(".error.json").is_file()
+    with pytest.raises(ValueError, match="수정 버전"):
+        bridge.cancel_pending_publication(project_id, "other:3", workspace)
+
+    bridge.cancel_pending_publication(project_id, "revision:2", workspace)
+
+    assert bridge.publication_status(project_id, "revision:2", workspace) == {"status": "cancelled"}
+    assert not pending.exists()
+    assert not pending.with_suffix(".error.json").exists()
+    assert original.read_text() == "Editor change"
+    assert copy.read_text() == "agent revision"
+    with pytest.raises(ValueError, match="취소된 수정 버전"):
+        bridge.publish_imported_revision(project_id, "revision:2", workspace)
 
 
 def test_imported_publish_keeps_independent_unity_editor_changes(tmp_path):
@@ -1870,13 +1910,22 @@ def test_folder_bridge_launches_matching_unity_editor(tmp_path: Path, monkeypatc
     monkeypatch.delenv("UNITY_EDITOR_PATH", raising=False)
     with patch.object(module.subprocess, "Popen") as launch:
         assert module.launch_unity_editor(project, editor_root=editor_root) == project
-    assert launch.call_args.args[0] == [
-        str(editor),
-        "-projectPath",
-        str(project),
-        "-buildTarget",
-        "win64",
-    ]
+    expected = [str(editor), "-projectPath", str(project)]
+    if os.name == "nt":
+        expected.extend(["-buildTarget", "win64"])
+        assert "creationflags" in launch.call_args.kwargs
+    else:
+        assert launch.call_args.kwargs["start_new_session"] is True
+        assert "creationflags" not in launch.call_args.kwargs
+    assert launch.call_args.args[0] == expected
+    with (
+        patch.object(module, "os", SimpleNamespace(name="posix", environ=os.environ)),
+        patch.object(module.subprocess, "Popen") as linux_launch,
+    ):
+        assert module.launch_unity_editor(project, editor_root=editor_root) == project
+    assert linux_launch.call_args.args[0] == [str(editor), "-projectPath", str(project)]
+    assert linux_launch.call_args.kwargs["start_new_session"] is True
+    assert "creationflags" not in linux_launch.call_args.kwargs
 
 
 def test_cancel_stops_running_process_tree_and_preserves_cancelled_state(

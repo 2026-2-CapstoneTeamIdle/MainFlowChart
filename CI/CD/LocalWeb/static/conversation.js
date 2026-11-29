@@ -37,7 +37,7 @@
     const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
     const key = `${job.project_id}:${version}`;
     const cached = publicationStates.get(key);
-    if ((!cached || (cached.status !== "synced" && Date.now() - cached.checkedAt > 3000)) && !publicationChecks.has(key)) {
+    if ((!cached || (!["synced", "cancelled"].includes(cached.status) && Date.now() - cached.checkedAt > 3000)) && !publicationChecks.has(key)) {
       const check = fetch("http://127.0.0.1:8769/publication-status", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ project_id: job.project_id, version }),
@@ -84,6 +84,7 @@
   async function publishImportedRevision(project, job, retry = false) {
     if (!project?.importedSource || job?.revision_status !== "completed") return;
     const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
+    if (project.discardedRevisionVersion === version || job.source_sync_status === "cancelled") return;
     if (!retry && project.publishedRevisionVersion === version) return;
     if (!retry && failedPublications.get(project.id) === version) return;
     if (!publishingRevisions.has(project.id)) {
@@ -99,6 +100,8 @@
     const project = projects.find(item => item.jobId === jobId);
     if (!project?.importedSource) return false;
     const job = projectStates.get(jobId);
+    const version = `${job?.job_id}:${job?.revision_messages?.length || 0}`;
+    if (project.discardedRevisionVersion === version || job?.source_sync_status === "cancelled") return false;
     await publishImportedRevision(project, job, true);
     return syncImportedProject(project, "prepare");
   };
@@ -365,13 +368,14 @@
         actions.append(toggle, copy); section.append(caption, log, actions); messages.append(section);
       }
     }
-    if (["pending", "failed", "unverified"].includes(job?.source_sync_status)) {
+    if (["pending", "failed", "unverified", "cancelled"].includes(job?.source_sync_status)) {
       const notice = document.createElement("article");
       notice.className = "chat-message chat-message--assistant";
       const heading = document.createElement("strong"); heading.textContent = "원본 프로젝트 반영";
       const content = document.createElement("p");
       content.textContent = job.source_sync_status === "failed"
         ? `수정한 Unity 프로젝트를 원본 폴더에 반영하지 못했습니다. ${job.source_sync_error || "원본 파일을 확인해 주세요."}`
+        : job.source_sync_status === "cancelled" ? "원본 반영을 취소했습니다. 원본은 변경되지 않았고 작업 공간의 수정본은 보존됩니다. 추가 요청을 계속할 수 있습니다."
         : job.source_sync_status === "unverified" ? "Windows 호스트에서 원본 반영 완료 여부를 확인하고 있습니다…"
         : "Unity 검증이 끝났습니다. 수정한 파일을 원본 폴더에 반영하고 있습니다…";
       notice.append(heading, content);
@@ -388,6 +392,34 @@
             .finally(() => { retry.disabled = false; });
         });
         notice.append(retry);
+        const cancel = document.createElement("button"); cancel.type = "button";
+        cancel.className = "secondary-button compact-button"; cancel.textContent = "원본 반영 취소";
+        cancel.addEventListener("click", async () => {
+          const project = projects.find(item => item.jobId === job.job_id);
+          if (!project || !job.project_id) return;
+          const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
+          cancel.disabled = true;
+          try {
+            const response = await fetch("http://127.0.0.1:8769/cancel-publication", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ project_id: job.project_id, version }),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "원본 반영을 취소하지 못했습니다.");
+            project.discardedRevisionVersion = version;
+            failedPublications.delete(project.id);
+            publicationStates.set(`${job.project_id}:${version}`, { status: "cancelled", checkedAt: Date.now() });
+            const latest = projectStates.get(job.job_id) || job;
+            const updated = { ...latest, source_sync_status: "cancelled", source_sync_error: null };
+            projectStates.set(job.job_id, updated);
+            persist(); renderJob(updated);
+            showToast("원본 반영을 취소했습니다. 작업 공간의 수정본은 보존됩니다.");
+          } catch (error) {
+            showToast(error.message, true);
+            cancel.disabled = false;
+          }
+        });
+        notice.append(cancel);
       }
       messages.append(notice);
     }
@@ -600,7 +632,10 @@
         existing.importedSource = Boolean(selection.imported_copy);
         delete existing.publishedRevisionVersion;
       }
-      if (project.importedSource && imported.job.revision_status === "completed" && !selection.pending_publish) {
+      if (selection.cancelled_revision_version) {
+        project.discardedRevisionVersion = selection.cancelled_revision_version;
+      }
+      if (project.importedSource && imported.job.revision_status === "completed" && !selection.pending_publish && !selection.cancelled_revision_version) {
         project.publishedRevisionVersion = `${imported.job.job_id}:${imported.job.revision_messages?.length || 0}`;
       }
       if (!existing) projects.push(project);

@@ -1190,6 +1190,14 @@ def _validate_unity_object_lookups(source: str, index: Mapping[str, Any]) -> Non
         type_name = qualified_type.rsplit(".", 1)[-1]
         if type_name not in types:
             continue
+        # Unity's component retrieval APIs accept interfaces implemented by
+        # components. AddComponent and Object.Find* still require concrete
+        # Unity object types.
+        if (
+            method.startswith(("GetComponent", "TryGetComponent"))
+            and types[type_name].get("kind") == "interface"
+        ):
+            continue
         accepted_bases = unity_components if method.startswith(("Get", "Add")) else unity_objects
         pending = [type_name]
         visited: set[str] = set()
@@ -1285,7 +1293,9 @@ def _validate_known_component_calls(source: str, contract: Mapping[str, Any]) ->
                 continue
             member, parameters = match.groups()
             required = sum(
-                "=" not in parameter for parameter in parameters.split(",") if parameter.strip()
+                "=" not in parameter
+                for parameter in _split_csharp_parameters(parameters)
+                if parameter.strip()
             )
             if member not in required_by_member or required < required_by_member[member][0]:
                 required_by_member[member] = (required, str(signature))
@@ -1299,12 +1309,35 @@ def _validate_known_component_calls(source: str, contract: Mapping[str, Any]) ->
                 # rejecting valid source from this conservative preflight.
                 if "(" in arguments:
                     continue
-                supplied = len([argument for argument in arguments.split(",") if argument.strip()])
+                supplied = len(
+                    [
+                        argument
+                        for argument in _split_csharp_parameters(arguments)
+                        if argument.strip()
+                    ]
+                )
                 if supplied < required:
                     raise ValueError(
                         f"{type_name}.{member} requires {required} arguments, "
                         f"but generated test supplied {supplied}: {signature}"
                     )
+
+
+def _split_csharp_parameters(value: str) -> list[str]:
+    """Split only top-level commas, preserving generic type arguments."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(value):
+        if character == "<":
+            depth += 1
+        elif character == ">":
+            depth = max(0, depth - 1)
+        elif character == "," and depth == 0:
+            parts.append(value[start:index])
+            start = index + 1
+    parts.append(value[start:])
+    return parts
 
 
 def _safe_path_segment(value: str) -> str:
