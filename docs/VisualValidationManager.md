@@ -144,13 +144,39 @@ uv run --locked python -m mainflow.run_visual_quality_report `
   --project-id 20261129_01
 ```
 
+기능 검증을 통과하지 못한 보존 프로젝트도 화면 문제 조사를 위해 평가할 수 있다.
+이 경우 보고서는 `scope=diagnostic`으로 표시되며 완성·플레이 가능성의 증거로 사용하지
+않는다.
+
+```powershell
+uv run --locked python -m mainflow.run_visual_quality_report `
+  --project-id 20261129_01 `
+  --diagnostic
+```
+
 환경 변수는 다음과 같다.
 
 - `MAINFLOW_VISUAL_QUALITY_REPORT=1`: 보고서 기능 활성화
-- `LLM_VISUAL_QUALITY_PROVIDER`: `local`, `openai`, `vastai`
+- `LLM_VISUAL_QUALITY_PROVIDER`: `local`, `openai`, `vastai`, `codex_cli`
 - `LLM_VISUAL_QUALITY_MODEL`: 기본 `qwen3-vl-4b-instruct-q4-k-m`
+- `MAINFLOW_CODEX_VISUAL_QUALITY_MODEL`: `codex_cli` 전용 모델. 미지정 시
+  `MAINFLOW_CODEX_MODEL`, 기본 `gpt-5.6-luna`를 사용
+- `LLM_VISUAL_QUALITY_TIMEOUT_SECONDS`: 시각 품질 평가 시간 제한. 기본 1200초
 - `LLM_VISUAL_QUALITY_MAX_TOKENS`: 기본 4096, 허용 범위 1024~8192
 - `LLM_VISUAL_QUALITY_RESPONSE_ATTEMPTS`: JSON 형식 재시도, 기본 2회
+
+현재 ChatGPT 로그인을 Codex VLM으로 사용하려면 다음과 같이 설정한다.
+
+```powershell
+$env:LLM_VISUAL_QUALITY_PROVIDER = "codex_cli"
+# 선택 설정
+$env:MAINFLOW_CODEX_VISUAL_QUALITY_MODEL = "gpt-5.6-luna"
+```
+
+이 경로는 `codex login status`에 표시되는 ChatGPT 인증을 사용한다. 프로젝트의
+OpenAI·Gemini·Vast.ai API 키는 Codex 자식 프로세스에 전달하지 않는다. 캡처는 임시
+JPEG로 압축해 `codex exec --image`에 전달하고, `--output-schema`로 평가 JSON 형식을
+강제하며, Codex의 작업 권한은 `read-only`로 제한한다.
 
 `--visual-quality-report`는 기존 `--visual-validation`과 독립적이다. 두 기능을 함께 켤 수
 있다. 둘 다 활성화하면 기존 목표 이미지 비교·수정이 끝난 후 Quality Report를 만든다.
@@ -165,6 +191,14 @@ Quality Report의 점수는 자동 수정이나 최종 통과 판정에 사용�
 - `validation/visual_quality/{run_id}/report.html`: 캡처와 결함 박스를 포함한 열람용 보고서
 
 ## 실제 통합 검증 기록
+
+2026-11-29에 Windows Unity 6000.3.20f1과 ChatGPT 로그인 Codex CLI로 다음을
+확인했다.
+
+- Unity Play Mode에서 정적 3장과 네 방향 연속 프레임 28장, 총 31장 캡처 성공
+- `codex exec --image`로 31장을 전달하고 `gpt-5.6-luna`로 시각 품질 평가 성공
+- 9개 루브릭 항목을 누락 없이 구조화 JSON으로 반환하고 finding 6개 생성
+- 별도 OpenAI API 키와 LocalAI VLM 없이 현재 Codex ChatGPT 인증만 사용
 
 2026-10-30에 Windows Unity 6000.3.20f1과 LocalAI v4.11.0에서 다음을 확인했다.
 

@@ -14,13 +14,14 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 from PIL import Image
 
+from game_pipeline.codex_cli import CodexCliRunner, CodexHarnessSettings
 from mainflow.contracts import ArtifactReference, ParsedRequest
 from MCP.llm_config import LLMSettings
 from MCP.llm_providers import create_llm_provider
@@ -32,6 +33,8 @@ VISUAL_QUALITY_MODEL_ENV = "LLM_VISUAL_QUALITY_MODEL"
 VISUAL_QUALITY_MAX_TOKENS_ENV = "LLM_VISUAL_QUALITY_MAX_TOKENS"
 VISUAL_QUALITY_RESPONSE_ATTEMPTS_ENV = "LLM_VISUAL_QUALITY_RESPONSE_ATTEMPTS"
 DEFAULT_VISUAL_QUALITY_MODEL = "qwen3-vl-4b-instruct-q4-k-m"
+CODEX_VISUAL_QUALITY_MODEL_ENV = "MAINFLOW_CODEX_VISUAL_QUALITY_MODEL"
+VISUAL_QUALITY_TIMEOUT_ENV = "LLM_VISUAL_QUALITY_TIMEOUT_SECONDS"
 VISUAL_QUALITY_CAPTURE_TEST = "TeamIdle.GameTemplate.VisualTests.VisualQualityCaptureTests"
 SOURCE_SCOPES = ("Assets", "Packages", "ProjectSettings")
 
@@ -110,6 +113,87 @@ VISUAL_QUALITY_CRITERIA = (
         "이동과 방향 전환에서 정체성, 기준점, 발 접지와 프레임 흐름이 유지된다.",
     ),
 )
+
+
+def _codex_visual_quality_schema() -> dict[str, Any]:
+    evidence = {
+        "type": "array",
+        "items": {"type": "string"},
+        "minItems": 1,
+    }
+    box = {
+        "type": ["object", "null"],
+        "properties": {
+            "capture_id": {"type": "string"},
+            "x": {"type": "number", "minimum": 0, "maximum": 1},
+            "y": {"type": "number", "minimum": 0, "maximum": 1},
+            "width": {"type": "number", "minimum": 0, "maximum": 1},
+            "height": {"type": "number", "minimum": 0, "maximum": 1},
+        },
+        "required": ["capture_id", "x", "y", "width", "height"],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "criteria": {
+                "type": "array",
+                "minItems": len(VISUAL_QUALITY_CRITERIA),
+                "maxItems": len(VISUAL_QUALITY_CRITERIA),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "rating": {"type": "number", "minimum": 1, "maximum": 5},
+                        "reason": {"type": "string"},
+                        "evidence": evidence,
+                    },
+                    "required": ["id", "rating", "reason", "evidence"],
+                    "additionalProperties": False,
+                },
+            },
+            "mood": {
+                "type": "object",
+                "properties": {
+                    "rating": {"type": ["number", "null"], "minimum": 1, "maximum": 5},
+                    "reason": {"type": "string"},
+                    "uncertainty": {"type": "string"},
+                    "evidence": evidence,
+                },
+                "required": ["rating", "reason", "uncertainty", "evidence"],
+                "additionalProperties": False,
+            },
+            "findings": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "criterion_id": {"type": "string"},
+                        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "message": {"type": "string"},
+                        "recommendation": {"type": "string"},
+                        "evidence": evidence,
+                        "box": box,
+                    },
+                    "required": [
+                        "id",
+                        "criterion_id",
+                        "severity",
+                        "message",
+                        "recommendation",
+                        "evidence",
+                        "box",
+                    ],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["summary", "criteria", "mood", "findings"],
+        "additionalProperties": False,
+    }
 
 
 def visual_quality_enabled(value: str | None = None) -> bool:
@@ -275,6 +359,9 @@ class VisualQualityReviewer:
         captures: list[VisualQualityCaptureFrame],
         request: ParsedRequest,
     ) -> tuple[dict[str, Any], str, str]:
+        provider_name = os.environ.get(VISUAL_QUALITY_PROVIDER_ENV, "local").strip().lower()
+        if provider_name in {"codex", "codex_cli", "codex-cli"}:
+            return self._review_with_codex(captures=captures, request=request)
         settings = self._settings()
         max_tokens = int(os.environ.get(VISUAL_QUALITY_MAX_TOKENS_ENV, "4096"))
         if not 1024 <= max_tokens <= 8192:
@@ -332,6 +419,52 @@ class VisualQualityReviewer:
         raise ValueError(
             f"Visual quality review returned invalid JSON after {attempts} attempts: {last_error}"
         )
+
+    def _review_with_codex(
+        self,
+        *,
+        captures: list[VisualQualityCaptureFrame],
+        request: ParsedRequest,
+    ) -> tuple[dict[str, Any], str, str]:
+        settings = CodexHarnessSettings.from_environment()
+        configured_model = os.environ.get(CODEX_VISUAL_QUALITY_MODEL_ENV, "").strip()
+        if configured_model:
+            settings = replace(settings, model=configured_model)
+        timeout_seconds = int(os.environ.get(VISUAL_QUALITY_TIMEOUT_ENV, "1200"))
+        if not 60 <= timeout_seconds <= 7200:
+            raise ValueError(f"{VISUAL_QUALITY_TIMEOUT_ENV} must be between 60 and 7200")
+
+        temporary = Path(tempfile.mkdtemp(prefix="mainflow-codex-visual-quality-"))
+        try:
+            image_paths: list[Path] = []
+            for capture in captures:
+                image_path = temporary / f"{capture.capture_id}.jpg"
+                image_path.write_bytes(_review_image(capture))
+                image_paths.append(image_path)
+            result = CodexCliRunner(settings).run(
+                project_root=temporary,
+                prompt=(
+                    self._prompt(request)
+                    + "\nThe attached images are ordered exactly like the CAPTURE list below:\n"
+                    + "\n".join(
+                        f"- {capture.capture_id}: {capture.label}; "
+                        f"seconds={capture.seconds:.3f}; direction={capture.direction or 'none'}"
+                        for capture in captures
+                    )
+                ),
+                schema=_codex_visual_quality_schema(),
+                audit_directory=temporary / "audit",
+                sandbox="read-only",
+                timeout_seconds=timeout_seconds,
+                image_paths=image_paths,
+            )
+            evaluation = self._validate(
+                result.final_response,
+                {capture.capture_id for capture in captures},
+            )
+            return evaluation, "codex_cli", settings.model or "account-default"
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
 
     @staticmethod
     def _settings() -> LLMSettings:
@@ -398,8 +531,9 @@ Return exactly one JSON object with this shape:
   ]
 }}
 
-Return every rubric ID exactly once and at most 10 findings. A box is optional; coordinates are
-normalized 0..1. Do not claim measurements that the pixels do not prove.
+Return every rubric ID exactly once and at most 10 findings. Set box to null when a location cannot
+be identified; otherwise coordinates are normalized 0..1. Do not claim measurements that the
+pixels do not prove.
 """
 
     @staticmethod
@@ -522,6 +656,7 @@ def build_visual_quality_report(
     provider: str,
     model: str,
     source_integrity: dict[str, Any],
+    scope: str = "validated_game",
 ) -> dict[str, Any]:
     raw_by_id = {item["id"]: item for item in evaluation["criteria"]}
     criteria: list[dict[str, Any]] = []
@@ -558,6 +693,7 @@ def build_visual_quality_report(
     return {
         "report_version": "1.0.0",
         "status": "completed",
+        "scope": scope,
         "run_id": run_id,
         "project_id": project_id,
         "request": dict(request),
@@ -657,7 +793,7 @@ table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:.5rem
 code,pre{{white-space:pre-wrap;overflow-wrap:anywhere}}small{{color:#506079}}
 </style></head><body>
 <h1>게임 UI·스프라이트 시각 품질 평가</h1>
-<p>{e(report["project_id"])} · {e(report["run_id"])}</p>
+<p>{e(report["project_id"])} · {e(report["run_id"])} · scope={e(report.get("scope", "validated_game"))}</p>
 <section><h2>Evaluation</h2><p>Model: {e(report["provider"])} / {e(report["model"])}</p>
 <p>확장 종합 환산 점수: {report["score"]:.2f} / 100</p>
 <p>가중 리커트 평균: {report["weighted_likert"]:.3f} / 5</p>

@@ -856,6 +856,7 @@ class VisualQualityFinding(TypedDict, total=False):
 class VisualQualityReport(TypedDict, total=False):
     report_version: Literal["1.0.0"]
     status: Literal["completed", "failed", "skipped"]
+    scope: Literal["validated_game", "diagnostic"]
     run_id: str
     project_id: str
     provider: str

@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
+from PIL import Image
+
+from game_pipeline.codex_cli.config import CodexHarnessSettings
+from game_pipeline.codex_cli.runner import CodexCliResult
 from game_pipeline.visual_quality_report import (
     VISUAL_QUALITY_CRITERIA,
     VisualQualityCaptureFrame,
@@ -16,6 +22,7 @@ from game_pipeline.visual_quality_report import (
 )
 from mainflow.contracts import CONTRACT_VERSION
 from mainflow.run_flow import build_parser
+from mainflow.run_visual_quality_report import build_parser as build_report_parser
 
 
 def _request():
@@ -79,7 +86,60 @@ def _evaluation() -> dict:
     }
 
 
+def _png() -> bytes:
+    output = BytesIO()
+    Image.new("RGB", (64, 36), "navy").save(output, format="PNG")
+    return output.getvalue()
+
+
 class VisualQualityReportTest(unittest.TestCase):
+    def test_codex_provider_attaches_images_and_uses_structured_result(self) -> None:
+        capture = VisualQualityCaptureFrame(
+            capture_id="game_3s",
+            label="game_3s",
+            png=_png(),
+            seconds=3.0,
+            sequence_id=None,
+            frame_index=None,
+            direction=None,
+        )
+        settings = CodexHarnessSettings(
+            executable=Path("codex.exe"),
+            model="gpt-test",
+            reasoning_effort="medium",
+            invocation_timeout_seconds=1200,
+            total_timeout_seconds=1200,
+            max_repairs=0,
+        )
+
+        def run(**kwargs):
+            self.assertEqual(kwargs["sandbox"], "read-only")
+            self.assertEqual(len(kwargs["image_paths"]), 1)
+            self.assertTrue(kwargs["image_paths"][0].is_file())
+            return CodexCliResult(0, 1.0, _evaluation(), (), kwargs["audit_directory"])
+
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "LLM_VISUAL_QUALITY_PROVIDER": "codex_cli",
+                    "LLM_VISUAL_QUALITY_TIMEOUT_SECONDS": "1200",
+                },
+                clear=True,
+            ),
+            patch(
+                "game_pipeline.visual_quality_report.CodexHarnessSettings.from_environment",
+                return_value=settings,
+            ),
+            patch("game_pipeline.visual_quality_report.CodexCliRunner.run", side_effect=run),
+        ):
+            evaluation, provider, model = VisualQualityReviewer().review(
+                captures=[capture], request=_request()
+            )
+
+        self.assertEqual(evaluation["summary"], _evaluation()["summary"])
+        self.assertEqual((provider, model), ("codex_cli", "gpt-test"))
+
     def test_reference_ratings_reproduce_report_score(self) -> None:
         capture = VisualQualityCaptureFrame(
             capture_id="game_3s",
@@ -116,6 +176,7 @@ class VisualQualityReportTest(unittest.TestCase):
         )
 
         self.assertEqual(report["score"], 58.06)
+        self.assertEqual(report["scope"], "validated_game")
         self.assertEqual(report["category_scores"]["UI"], 56.25)
         self.assertEqual(report["category_scores"]["Sprites & Tiles"], 50.0)
         self.assertEqual(report["category_scores"]["Sprite Animation Continuity"], 75.0)
@@ -170,6 +231,11 @@ class VisualQualityReportTest(unittest.TestCase):
 
         arguments = build_parser().parse_args(["--skip-visual-quality-report"])
         self.assertFalse(arguments.visual_quality_report)
+
+        report_arguments = build_report_parser().parse_args(
+            ["--project-id", "20261129_01", "--diagnostic"]
+        )
+        self.assertTrue(report_arguments.diagnostic)
 
 
 if __name__ == "__main__":

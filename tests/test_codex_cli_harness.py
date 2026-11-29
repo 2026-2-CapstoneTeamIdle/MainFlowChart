@@ -20,7 +20,6 @@ from game_pipeline.codex_cli.harness import (
     CodexGameHarness,
     _failure_severity,
     _failure_signature,
-    _signature_diagnostics,
     _implementation_prompt,
     _initial_source_work_pending,
     _implementation_continuation_prompt,
@@ -32,6 +31,7 @@ from game_pipeline.codex_cli.harness import (
     _route_progress,
     _require_agent_completion,
     _restore_protected_asset_files,
+    _signature_diagnostics,
     _staged_implementation_enabled,
     _ui_layout_overflow,
     _ui_layout_repair_guidance,
@@ -354,6 +354,8 @@ def test_runner_uses_scoped_workspace_and_does_not_forward_api_keys(
     project.mkdir()
     executable = tmp_path / "codex.exe"
     executable.write_bytes(b"")
+    image = project / "capture.png"
+    image.write_bytes(b"png")
     captured: dict[str, object] = {}
 
     def fake_run(**kwargs):
@@ -380,6 +382,7 @@ def test_runner_uses_scoped_workspace_and_does_not_forward_api_keys(
             prompt="implement",
             schema=COMPLETION_SCHEMA,
             audit_directory=tmp_path / "audit",
+            image_paths=[image],
         )
 
     command = captured["command"]
@@ -390,6 +393,7 @@ def test_runner_uses_scoped_workspace_and_does_not_forward_api_keys(
     assert command[command.index("--model") + 1] == "gpt-test"
     assert "model_reasoning_effort=high" in command
     assert 'service_tier="fast"' in command
+    assert command[command.index("--image") + 1] == str(image.resolve())
     environment = captured["kwargs"]["environment"]
     assert "OPENAI_API_KEY" not in environment
     assert "GEMINI_API_KEY" not in environment

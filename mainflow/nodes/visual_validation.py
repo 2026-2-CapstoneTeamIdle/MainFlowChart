@@ -253,6 +253,8 @@ def visual_validation_node(
 def run_visual_quality_report(
     manager: ArtifactManager,
     state: VisualValidationAgentInput,
+    *,
+    allow_failed_game: bool = False,
 ) -> dict[str, ArtifactReference] | None:
     """Create a read-only UI/sprite/animation report independently of target comparison."""
     if not visual_quality_enabled():
@@ -270,7 +272,8 @@ def run_visual_quality_report(
                 "Visual quality reporting requires parsed request and game validation"
             )
         game_validation = manager.read_json(validation_reference)
-        if game_validation.get("status") != "passed":
+        game_validation_passed = game_validation.get("status") == "passed"
+        if not game_validation_passed and not allow_failed_game:
             raise RuntimeError("Visual quality reporting requires passed game validation")
         request = cast(ParsedRequest, manager.read_json(request_reference))
         project_root = manager.resolve_project_path(project_id, VISUAL_PROJECT_ROOT)
@@ -324,7 +327,14 @@ def run_visual_quality_report(
             provider=provider,
             model=model,
             source_integrity=source_integrity,
+            scope="validated_game" if game_validation_passed else "diagnostic",
         )
+        if not game_validation_passed:
+            report["limitations"].insert(
+                0,
+                "Upstream game validation did not pass; this diagnostic report must not be "
+                "treated as evidence of a complete or playable game.",
+            )
         json_reference = manager.write_json(
             project_id,
             "validation",
@@ -349,6 +359,7 @@ def run_visual_quality_report(
         failed: VisualQualityReport = {
             "report_version": "1.0.0",
             "status": "failed",
+            "scope": "diagnostic" if allow_failed_game else "validated_game",
             "run_id": run_id,
             "project_id": project_id,
             "provider": os.environ.get("LLM_VISUAL_QUALITY_PROVIDER", "local"),

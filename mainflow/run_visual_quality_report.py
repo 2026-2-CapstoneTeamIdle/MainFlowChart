@@ -29,6 +29,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Write the report summary JSON to this file.",
     )
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help=(
+            "Assess an existing project even when upstream game validation failed. "
+            "The report is marked diagnostic and is not completion evidence."
+        ),
+    )
     return parser
 
 
@@ -69,13 +77,18 @@ def main() -> int:
             ),
         },
     )
-    references = run_visual_quality_report(manager, state)
+    references = run_visual_quality_report(
+        manager,
+        state,
+        allow_failed_game=arguments.diagnostic,
+    )
     if references is None:
         raise RuntimeError("Visual quality reporting was unexpectedly disabled")
     report = manager.read_json(references["json"])
     output = {
         "project_id": arguments.project_id,
         "status": report.get("status"),
+        "scope": report.get("scope"),
         "score": report.get("score"),
         "summary": report.get("summary"),
         "report": references["json"],
