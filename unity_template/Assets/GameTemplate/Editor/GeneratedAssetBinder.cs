@@ -271,6 +271,10 @@ namespace TeamIdle.GameTemplate.Editor
             importer.SetTextureSettings(textureSettings);
             importer.filterMode =
                 imageStyle == "Pixel Art" ? FilterMode.Point : FilterMode.Bilinear;
+            if (imageStyle == "Pixel Art")
+            {
+                importer.textureCompression = TextureImporterCompression.Uncompressed;
+            }
             importer.SaveAndReimport();
         }
 
@@ -413,7 +417,7 @@ namespace TeamIdle.GameTemplate.Editor
                         Mathf.Min(
                             sourceTexture != null ? sourceTexture.width : 128,
                             sourceTexture != null ? sourceTexture.height : 128
-                        ) * 0.125f
+                        ) * 0.25f
                     )
                 );
                 importer.spriteBorder = new Vector4(border, border, border, border);
@@ -428,6 +432,10 @@ namespace TeamIdle.GameTemplate.Editor
             importer.SetTextureSettings(textureSettings);
             importer.filterMode =
                 imageStyle == "Pixel Art" ? FilterMode.Point : FilterMode.Bilinear;
+            if (imageStyle == "Pixel Art")
+            {
+                importer.textureCompression = TextureImporterCompression.Uncompressed;
+            }
             importer.SaveAndReimport();
 
             if (entry.sprite_mode == "multiple")
@@ -608,6 +616,20 @@ namespace TeamIdle.GameTemplate.Editor
                     {
                         continue;
                     }
+                    if (
+                        entry.asset_id == "hud_panel_frame"
+                        && !GeneratedUiArtBinder.CanUsePanelFrame(image, sprite)
+                    )
+                    {
+                        image.sprite = null;
+                        image.type = UnityEngine.UI.Image.Type.Simple;
+                        image.color = new Color(0.035f, 0.06f, 0.12f, 1f);
+                        image.raycastTarget = false;
+                        warnings.Add(
+                            $"HUD frame skipped on {image.name}: panel is too small or live content crosses its ornament. Using opaque backing."
+                        );
+                        continue;
+                    }
                     image.sprite = sprite;
                     image.type =
                         entry.asset_id == "hud_panel_frame"
@@ -677,6 +699,7 @@ namespace TeamIdle.GameTemplate.Editor
                 else
                 {
                     runtimeBinder.Register(entry.asset_id, "RotatingSword_", sprite);
+                    runtimeBinder.Register(entry.asset_id, "MagicOrb", sprite);
                 }
                 registeredForRuntime = true;
             }
@@ -743,6 +766,7 @@ namespace TeamIdle.GameTemplate.Editor
                 animator = renderer.gameObject.AddComponent<Animator>();
             }
             animator.runtimeAnimatorController = controller;
+            animator.enabled = true;
             if (renderer.GetComponent<GeneratedSpriteAnimationDriver>() == null)
             {
                 renderer.gameObject.AddComponent<GeneratedSpriteAnimationDriver>();
@@ -984,13 +1008,36 @@ namespace TeamIdle.GameTemplate.Editor
         {
             var kind = entry.kind;
             var previous = renderer.sprite;
-            if (kind == "tileset" || previous == null)
+            if (kind == "tileset")
             {
                 renderer.sprite = sprite;
                 return;
             }
 
-            var scale = renderer.transform.localScale;
+            var scale = renderer.transform.lossyScale;
+            if (previous == null)
+            {
+                renderer.sprite = sprite;
+                var naturalSize = (Vector2)sprite.bounds.size;
+                var scaleX = Mathf.Abs(scale.x);
+                var scaleY = Mathf.Abs(scale.y);
+                if (
+                    naturalSize.x > 0f
+                    && naturalSize.y > 0f
+                    && scaleX > 0f
+                    && scaleY > 0f
+                    && Mathf.Abs(scaleX - scaleY) > 0.001f
+                )
+                {
+                    var uniformScale = Mathf.Min(scaleX, scaleY);
+                    renderer.drawMode = SpriteDrawMode.Sliced;
+                    renderer.size = new Vector2(
+                        naturalSize.x * uniformScale / scaleX,
+                        naturalSize.y * uniformScale / scaleY
+                    );
+                }
+                return;
+            }
             var previousSize =
                 renderer.drawMode == SpriteDrawMode.Simple
                     ? (Vector2)previous.bounds.size
@@ -1026,8 +1073,11 @@ namespace TeamIdle.GameTemplate.Editor
                 "platformer_hazard" => new Vector2(1.25f, 0.55f),
                 _ => Vector2.zero,
             };
-            visualSize.x = Mathf.Max(visualSize.x, minimumVisual.x);
-            visualSize.y = Mathf.Max(visualSize.y, minimumVisual.y);
+            if (minimumVisual.x > 0f || minimumVisual.y > 0f)
+            {
+                fit = Mathf.Max(fit, minimumVisual.x / natural.x, minimumVisual.y / natural.y);
+                visualSize = natural * fit;
+            }
             renderer.drawMode = SpriteDrawMode.Sliced;
             renderer.size = new Vector2(
                 visualSize.x / Mathf.Abs(scale.x),

@@ -12,6 +12,7 @@ from service import (
     FeatureRejectRequest,
     GenerationRequest,
     ProjectRevisionRequest,
+    ProjectConversationUpdate,
     LocalWebSettingsStore,
     ModelSettingsUpdate,
     WorkflowJobManager,
@@ -133,6 +134,22 @@ def create_job(request: GenerationRequest) -> dict[str, object]:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+@app.post("/api/projects/import")
+def import_project(project_id: str) -> dict[str, object]:
+    try:
+        return job_manager.import_project(project_id)
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.put("/api/jobs/{job_id}/conversation", status_code=204)
+def update_project_conversation(job_id: str, update: ProjectConversationUpdate) -> None:
+    try:
+        job_manager.update_conversation(job_id, update)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.get("/api/jobs/{job_id}")
 def read_job(job_id: str, detail_features: str | None = None) -> dict[str, object]:
     """Return current status, approved-safe metadata, Feature candidates, and logs."""
@@ -236,30 +253,24 @@ def open_job_unity_project(job_id: str) -> dict[str, str]:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
-    if result["status"] == "launcher_required":
-        result["launcher_url"] = f"/api/jobs/{job_id}/unity-launcher"
     return result
 
 
-@app.get("/api/jobs/{job_id}/unity-launcher")
-def download_job_unity_launcher(job_id: str) -> Response:
-    """Download a Windows launcher when LocalWeb itself runs inside Linux Docker."""
+@app.post("/api/jobs/{job_id}/open-project-folder")
+def open_job_project_folder(job_id: str) -> dict[str, str]:
+    """Open the generated Unity project folder on the host."""
 
     try:
-        filename, content = job_manager.unity_editor_launcher(job_id)
+        result = job_manager.open_project_folder(job_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except RuntimeError as error:
+    except (OSError, RuntimeError) as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
-    return Response(
-        content=content.encode("utf-8"),
-        media_type="application/x-msdos-program",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return result
 
 
 @app.post("/api/jobs/{job_id}/build-webgl", status_code=202)

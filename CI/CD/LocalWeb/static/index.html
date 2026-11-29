@@ -4,16 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Team Idle · Game Workflow</title>
+    <link rel="icon" type="image/png" href="/static/assets/favicon.png?v=20261127" />
     <link rel="stylesheet" href="/static/styles.css" />
-    <script src="/static/app.js?v=20261127-preview-isolation" defer></script>
-    <link rel="stylesheet" href="/static/conversation.css?v=20261127-settings" />
-    <script src="/static/conversation.js?v=20261127-export-snapshot" defer></script>
+    <script src="/static/app.js?v=20261129-source-sync-v4" defer></script>
+    <link rel="stylesheet" href="/static/conversation.css?v=20261129-project-import" />
+    <script src="/static/conversation.js?v=20261129-source-sync-v4" defer></script>
     <script src="/static/sidebar-chick.js?v=20261127-toggle" defer></script>
   </head>
   <body>
     <aside class="project-sidebar" aria-label="프로젝트">
       <a class="comic-brand" href="/" aria-label="겜만툴 홈"><img src="/static/assets/gamman-tool-logo.png" alt="겜만툴" /><span>YOUR GAME, NEXT PANEL.</span></a>
       <button id="new-conversation" type="button">＋ 새 프로젝트</button>
+      <button id="import-conversation" type="button">↥ 프로젝트 불러오기</button>
       <p class="sidebar-label">PROJECTS / 프로젝트 대화</p>
       <nav id="project-conversations" aria-label="프로젝트 대화 목록"></nav>
       <div class="chick-lane" aria-label="선글라스를 쓰고 돌아다니는 흑백 병아리" role="img">
@@ -136,6 +138,23 @@
         </div>
 
         <form id="request-form" class="request-grid">
+          <label>
+            게임 장르
+            <select name="genre">
+              <option>플랫포머</option><option>타워 디펜스</option><option>카드</option>
+              <option>비주얼 노벨</option><option>육성 시뮬레이션</option><option>뱀서류</option>
+            </select>
+          </label>
+          <label>
+            시점
+            <select name="viewpoint">
+              <option>사이드뷰</option><option>탑다운</option><option>쿼터뷰</option><option>고정 화면</option>
+            </select>
+          </label>
+          <label class="wide-field">
+            Condition
+            <textarea name="condition" rows="5" required placeholder="플레이어가 좌우로 이동하고 점프하며..."></textarea>
+          </label>
           <label class="wide-field">Unity 프로젝트 저장 경로 (선택)
             <span class="output-path-row"><input name="output_directory" id="output-directory" readonly placeholder="기본 저장 위치 사용" /><button id="choose-output-directory" class="secondary-button" type="button">폴더 선택</button><button id="reset-output-directory" class="secondary-button" type="button">기본 위치</button></span>
             <small id="local-folder-status" aria-live="polite">폴더 선택 버튼으로 내 컴퓨터의 저장 위치를 선택하세요.</small>
@@ -154,19 +173,6 @@
               <option selected>Fantasy</option><option>Horror</option><option>Cozy</option>
             </select>
           </label>
-          <label>
-            게임 장르
-            <select name="genre">
-              <option>플랫포머</option><option>타워 디펜스</option><option>카드</option>
-              <option>비주얼 노벨</option><option>육성 시뮬레이션</option><option>뱀서류</option>
-            </select>
-          </label>
-          <label>
-            시점
-            <select name="viewpoint">
-              <option>사이드뷰</option><option>탑다운</option><option>쿼터뷰</option><option>고정 화면</option>
-            </select>
-          </label>
           <label class="wide-field">
             게임 구현 방식
             <select id="game-builder" name="game_builder">
@@ -178,27 +184,23 @@
           <fieldset id="agent-harness-settings" class="agent-settings wide-field">
             <legend>Agent Harness 실행 설정</legend>
             <div class="agent-settings__grid">
-              <label>
-                모델
-                <select id="agent-model" name="agent_model"></select>
-              </label>
-              <label>
-                추론 수준
-                <select id="agent-reasoning-effort" name="agent_reasoning_effort"></select>
-              </label>
+              <label>모델<select id="agent-model" name="agent_model"></select></label>
+              <label>추론 수준<select id="agent-reasoning-effort" name="agent_reasoning_effort"></select></label>
               <label id="agent-fast-mode-field" class="agent-fast-toggle">
                 <input id="agent-fast-mode" name="agent_fast_mode" type="checkbox" />
-                <span>
-                  <strong>1.5× Fast mode</strong>
-                  <small>Codex 요청을 Fast service tier로 실행합니다.</small>
-                </span>
+                <span><strong>1.5× Fast mode</strong><small>Codex 요청을 Fast service tier로 실행합니다.</small></span>
               </label>
             </div>
             <p id="agent-settings-help" class="agent-settings__help"></p>
           </fieldset>
-          <label class="wide-field">
-            Condition
-            <textarea name="condition" rows="5" required placeholder="플레이어가 좌우로 이동하고 점프하며..."></textarea>
+          <label class="wide-field checklist-count-field">
+            Feature당 Checklist 항목 수
+            <select id="feature-checklist-count" name="feature_checklist_count">
+              <option value="10" selected>10개</option><option value="20">20개</option>
+              <option value="30">30개</option><option value="40">40개</option>
+              <option value="50">50개</option>
+            </select>
+            <small>Checklist가 많아질수록 생성 시간이 많이 늘어납니다.</small>
           </label>
           <label class="wide-field">
             이미지 참고 파일 (선택, PNG/JPG, 최대 10 MiB)
@@ -236,7 +238,14 @@
           목록을 고정해 다음 단계로 진행합니다. Reject할 때 입력한 한마디는 다음 Feature
           분석의 추가 조건으로 사용됩니다.
         </p>
+        <div id="feature-controls" class="feature-controls">
+          <label>Feature 검색<input id="feature-search" type="search" placeholder="이름·설명·ID 검색" /></label>
+          <label>분류<select id="feature-origin-filter"><option value="all">전체</option><option value="user">사용자 요청</option><option value="requirement_dependency">요청 의존</option><option value="genre_inferred">장르 필수</option></select></label>
+          <span id="feature-visible-count" aria-live="polite"></span>
+        </div>
+        <p id="feature-change-summary" class="feature-change-summary" hidden></p>
         <div id="feature-list" class="feature-list"></div>
+        <p id="feature-empty" class="feature-empty" hidden>검색 조건에 맞는 Feature가 없습니다.</p>
         <div id="game-assembly" class="game-assembly is-hidden" aria-live="polite">
           <div class="game-assembly__core" aria-hidden="true">
             <span></span><span></span><span></span>
@@ -275,6 +284,13 @@
         </div>
       </section>
 
+      <section id="result-summary" class="chat-message chat-message--assistant result-summary" aria-labelledby="result-summary-title" hidden>
+        <strong id="result-agent-name"></strong>
+        <h2 id="result-summary-title"></h2>
+        <p id="result-summary-message"></p>
+        <p id="result-summary-detail" hidden></p>
+      </section>
+
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
     </main>
     <div class="chat-composer">
@@ -282,6 +298,7 @@
       <div id="project-tools" class="project-tools" aria-label="생성된 게임 실행" hidden>
         <button id="preview-button" class="preview-button is-hidden" type="button">Preview 플레이</button>
         <button id="open-unity-button" class="primary-button is-hidden" type="button">Unity Editor 열기</button>
+        <button id="open-project-folder-button" class="primary-button is-hidden" type="button">파일 위치 열기</button>
       </div>
       <div class="compact-progress" aria-live="polite">
         <div class="compact-progress-heading"><span id="progress-label">실행 준비</span><strong id="progress-percent">0%</strong><span id="job-state" hidden>실행 전</span></div>
@@ -289,7 +306,7 @@
         <div class="workflow-progress__track" role="progressbar" aria-label="게임 생성 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span id="progress-fill" class="workflow-progress__fill"></span></div>
       </div>
       </div>
-      <textarea id="project-message" disabled aria-label="프로젝트 채팅" placeholder="상단 게임 생성 요청을 입력하고 Generate를 눌러 시작하세요."></textarea><button id="send-project-message" disabled type="button" aria-label="메시지 보내기"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button><small id="composer-help">게임 생성이 완료되면 추가 요청을 보낼 수 있습니다.</small>
+      <textarea id="project-message" rows="2" disabled aria-label="프로젝트 채팅" placeholder="상단 게임 생성 요청을 입력하고 Generate를 눌러 시작하세요."></textarea><button id="send-project-message" disabled type="button" aria-label="메시지 보내기"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button><small id="composer-help">게임 생성이 완료되면 추가 요청을 보낼 수 있습니다.</small>
     </div>
     <dialog id="delete-project-dialog" aria-labelledby="delete-project-title" aria-describedby="delete-project-description">
       <p class="section-label">PROJECT / DELETE</p>

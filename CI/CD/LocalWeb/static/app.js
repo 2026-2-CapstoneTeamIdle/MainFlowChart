@@ -9,6 +9,12 @@ const modelSettingsContent = document.querySelector("#model-settings-content");
 const modelSettingsToggle = document.querySelector("#model-settings-toggle");
 const featurePanel = document.querySelector("#feature-panel");
 const featureList = document.querySelector("#feature-list");
+const featureControls = document.querySelector("#feature-controls");
+const featureSearch = document.querySelector("#feature-search");
+const featureOriginFilter = document.querySelector("#feature-origin-filter");
+const featureVisibleCount = document.querySelector("#feature-visible-count");
+const featureEmpty = document.querySelector("#feature-empty");
+const featureChangeSummary = document.querySelector("#feature-change-summary");
 const featureCount = document.querySelector("#feature-count");
 const featureHeading = document.querySelector("#feature-heading");
 const featureSectionLabel = document.querySelector("#feature-section-label");
@@ -24,6 +30,7 @@ const phaseBadge = document.querySelector("#phase-badge");
 const jobState = document.querySelector("#job-state");
 const toast = document.querySelector("#toast");
 const openUnityButton = document.querySelector("#open-unity-button");
+const openProjectFolderButton = document.querySelector("#open-project-folder-button");
 const previewButton = document.querySelector("#preview-button");
 const stopButton = document.querySelector("#stop-button");
 const copyLogButton = document.querySelector("#copy-log-button");
@@ -32,6 +39,11 @@ const progressPercent = document.querySelector("#progress-percent");
 const progressFill = document.querySelector("#progress-fill");
 const progressTrack = document.querySelector(".workflow-progress__track");
 const progressTime = document.querySelector("#progress-time");
+const resultSummary = document.querySelector("#result-summary");
+const resultAgentName = document.querySelector("#result-agent-name");
+const resultSummaryTitle = document.querySelector("#result-summary-title");
+const resultSummaryMessage = document.querySelector("#result-summary-message");
+const resultSummaryDetail = document.querySelector("#result-summary-detail");
 const completionNotifications = document.querySelector("#completion-notifications");
 const notificationStatus = document.querySelector("#notification-status");
 const gameBuilder = document.querySelector("#game-builder");
@@ -104,6 +116,7 @@ let pollRequestSequence = 0;
 let lastAppliedPollSequence = 0;
 let featureViewMode = "cards";
 let featureMergeTimer = null;
+let featureComparison = null;
 
 function showToast(message, error = false) {
   window.clearTimeout(toastTimer);
@@ -315,6 +328,9 @@ function rememberJobMilestones(job) {
 }
 
 function observeJobNotifications(job) {
+  if (job.revision_status === "completed" && ["pending", "failed", "unverified"].includes(job.source_sync_status)) {
+    job = { ...job, revision_status: job.source_sync_status === "failed" ? "failed" : "running" };
+  }
   const id = job.job_id;
   if (!id) return;
   const previous = observedNotificationStates.get(id);
@@ -336,7 +352,8 @@ function observeJobNotifications(job) {
       && ["analyzing_features", "awaiting_confirmation", "running", "cancelling"].includes(previous.status)) {
     notifyJobMilestone(job, "terminal");
   }
-  if (["completed", "failed"].includes(job.revision_status) && previous.revision_status === "running") {
+  if (["completed", "failed"].includes(job.revision_status)
+      && (previous.revision_status === "running" || (previous.revision_status === "failed" && job.revision_status === "completed"))) {
     notifyJobMilestone(job, "revision");
   }
 }
@@ -644,6 +661,7 @@ async function startJob(mode) {
       agent_fast_mode: form.get("game_builder") === "codex_cli" && agentFastMode.checked,
       image_style: form.get("image_style"), mood_style: form.get("mood_style"),
       genre: form.get("genre"), viewpoint: form.get("viewpoint"),
+      feature_checklist_count: Number(form.get("feature_checklist_count")),
       condition: form.get("condition"),
       output_directory: document.querySelector("#output-directory").dataset.localFolder === "true" ? null : form.get("output_directory")?.trim() || null,
       custom_image: await fileToPayload(customImage.files[0]),
@@ -822,6 +840,7 @@ const focusedFeatureReviews = new Set();
 
 function renderJob(job) {
   if (job.job_id !== currentJobId) return;
+  job = window.enrichImportedJob?.(job) || job;
   const reviewKey = `${job.job_id}:${job.feature_revision || 0}`;
   const needsReviewFocus = job.status === "awaiting_confirmation" && job.features?.length
     && !focusedFeatureReviews.has(reviewKey);
@@ -855,11 +874,14 @@ function renderJob(job) {
   rejectFeedback.disabled = job.status !== "awaiting_confirmation";
   const canOpenUnity = ["completed", "failed"].includes(job.status) && Boolean(job.project_id) && !previewBuilding;
   openUnityButton.classList.toggle("is-hidden", !["completed", "failed"].includes(job.status) || !job.project_id);
+  openProjectFolderButton.classList.toggle("is-hidden", !["completed", "failed"].includes(job.status) || !job.project_id);
+  openProjectFolderButton.disabled = !["completed", "failed"].includes(job.status) || !job.project_id;
   openUnityButton.disabled = !canOpenUnity;
   renderPreviewButton(job);
   document.querySelector("#composer-workflow-bar").hidden = false;
   document.querySelector("#project-tools").hidden = !["completed", "failed"].includes(job.status) || !job.project_id;
   openUnityButton.disabled = !canOpenUnity || job.revision_status === "running";
+  renderResultSummary(job);
   if (needsReviewFocus) requestAnimationFrame(() => requestAnimationFrame(() => {
     if (currentJobId !== job.job_id || currentJob?.status !== "awaiting_confirmation"
         || (currentJob.feature_revision || 0) !== (job.feature_revision || 0)
@@ -871,6 +893,51 @@ function renderJob(job) {
     if (currentJobId === job.job_id) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
   });
   if (job.status === "failed" && job.error) showToast(job.error, true);
+}
+
+function renderResultSummary(job) {
+  const terminal = ["completed", "failed", "cancelled"].includes(job.status);
+  resultSummary.hidden = !terminal;
+  if (!terminal) return;
+  const hasProject = Boolean(job.project_id);
+  const lines = workflowLogTurns(job).initial;
+  const resultLine = prefix => [...lines].reverse().find(line => line.startsWith(prefix))?.slice(prefix.length).trim();
+  const stage = resultLine("[RESULT] 실패 단계:");
+  const rawError = resultLine("[RESULT] 오류 요약:") || job.error || "작업 기록에서 상세 오류를 확인할 수 있습니다.";
+  const error = rawError.length > 360 ? `${rawError.slice(0, 360)}…` : rawError;
+  const stageLabels = {
+    design_game_logic: "게임 설계·구현", game_validation: "Unity 실행 검증",
+    final_validation: "최종 요구사항 검증", game_quality_validator: "품질 평가",
+    workflow_process: "작업 처리",
+  };
+  resultSummary.dataset.status = job.status === "completed" ? "success" : "failure";
+  resultAgentName.textContent = job.game_builder === "claude_code" ? "Claude Code" : job.game_builder === "codex_cli" ? "Codex" : "겜만툴 Agent";
+  if (job.status === "completed") {
+    resultSummaryTitle.textContent = "게임 생성이 완료됐습니다.";
+    resultSummaryMessage.textContent = "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
+    resultSummaryDetail.textContent = hasProject
+      ? "바꾸고 싶은 부분이 있다면 아래 채팅으로 추가 요청을 보낼 수 있습니다."
+      : "생성 결과와 세부 검증 내역은 위 작업 기록에서 확인할 수 있습니다.";
+  } else if (job.status === "cancelled") {
+    resultSummaryTitle.textContent = "게임 생성이 중단됐습니다.";
+    resultSummaryMessage.textContent = "요청한 작업이 완료되기 전에 중단됐습니다. 위 작업 기록에서 진행된 단계까지 확인할 수 있습니다.";
+    resultSummaryDetail.textContent = "같은 조건으로 다시 생성하거나, 프로젝트가 남아 있다면 아래 채팅으로 수정을 요청하세요.";
+  } else {
+    const stageText = stage && stage !== "확인되지 않음" ? `${stageLabels[stage] || stage} 단계에서 ` : "";
+    const reason = /UNITY_RUNTIME_(?:TEST|SMOKE)_FAILED|Play Mode smoke tests failed/i.test(rawError)
+      ? "Unity Play Mode 테스트가 실제 게임 동작을 통과하지 못했습니다."
+      : /FINAL_REQUIREMENT_UNSATISFIED/i.test(rawError)
+        ? "최종 검증에서 요청한 기능의 구현 또는 실행 증거가 부족하다고 판단됐습니다."
+        : stage === "game_quality_validator"
+          ? "기본 검증 이후 독립 품질 평가에서 보완할 항목이 발견됐습니다."
+          : "확인된 오류는 다음과 같습니다.";
+    resultSummaryTitle.textContent = "게임 생성이 완료되지 않았습니다.";
+    resultSummaryMessage.textContent = `작업이 ${stageText}멈췄습니다. ${reason} ${error}`;
+    resultSummaryDetail.textContent = hasProject
+      ? "위 작업 기록에서 오류 전후의 과정을 확인하세요. 남아 있는 프로젝트에 대한 수정은 아래 채팅으로 요청할 수 있습니다."
+      : "위 작업 기록에서 오류 전후의 과정을 확인하세요. 조건을 조정해 다시 생성할 수 있습니다.";
+  }
+  resultSummaryDetail.hidden = false;
 }
 
 function formatDuration(totalSeconds) {
@@ -944,14 +1011,22 @@ async function openUnityEditor() {
   openUnityButton.disabled = true;
   try {
     const result = await api(`/api/jobs/${currentJobId}/open-unity`, { method: "POST", body: "{}" });
-    if (result.status === "launcher_required" && result.launcher_url) {
-      const link = document.createElement("a");
-      link.href = result.launcher_url;
-      link.download = "";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      showToast("Windows용 Unity 실행 파일을 받았습니다. 다운로드된 .cmd 파일을 실행하세요.");
+    if (result.status === "host_bridge_required") {
+      let bridgeResponse;
+      try {
+        bridgeResponse = await fetch("http://127.0.0.1:8769/open-unity-editor", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_root: result.project_root }),
+        });
+      } catch {
+        throw new Error("Windows 실행 연결이 꺼져 있습니다. tools\\start_local_web.ps1로 WebUI를 실행해 주세요.");
+      }
+      if (!bridgeResponse.ok) {
+        const bridgeError = await bridgeResponse.json().catch(() => ({}));
+        throw new Error(bridgeError.error || "Unity Editor를 열지 못했습니다.");
+      }
+      showToast("Unity Editor를 열었습니다.");
     } else {
       showToast("Unity Editor를 열었습니다.");
     }
@@ -962,15 +1037,58 @@ async function openUnityEditor() {
   }
 }
 
+async function openProjectFolder() {
+  if (!currentJobId) return;
+  openProjectFolderButton.disabled = true;
+  try {
+    const result = await api(`/api/jobs/${currentJobId}/open-project-folder`, { method: "POST", body: "{}" });
+    if (result.status === "host_bridge_required") {
+      let bridgeResponse;
+      try {
+        bridgeResponse = await fetch("http://127.0.0.1:8769/open-project-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_root: result.project_root }),
+        });
+      } catch {
+        throw new Error("Windows 탐색기 연결이 꺼져 있습니다. tools\\start_local_web.ps1로 WebUI를 실행해 주세요.");
+      }
+      if (!bridgeResponse.ok) {
+        const bridgeError = await bridgeResponse.json().catch(() => ({}));
+        throw new Error(bridgeError.error || "Windows 탐색기를 열지 못했습니다.");
+      }
+      showToast("프로젝트 폴더를 열었습니다.");
+    } else {
+      showToast("프로젝트 폴더를 열었습니다.");
+    }
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    openProjectFolderButton.disabled = false;
+  }
+}
+
 async function openOrBuildPreview() {
   if (!currentJobId || !currentJob) return;
   const requestedJobId = currentJobId;
   if (currentJob.preview_status === "ready" && currentJob.preview_url) {
-    window.open(currentJob.preview_url, "_blank", "noopener,noreferrer");
-    return;
+    const previewUrl = currentJob.preview_url;
+    const previewWindow = window.open("about:blank", "_blank");
+    if (!previewWindow) { showToast("Preview 팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.", true); return; }
+    previewWindow.opener = null;
+    try {
+      const changed = window.prepareImportedProject ? await window.prepareImportedProject(requestedJobId) : false;
+      if (requestedJobId !== currentJobId) { previewWindow.close(); return; }
+      if (!changed) {
+        previewWindow.location.assign(previewUrl);
+        return;
+      }
+      previewWindow.close();
+    } catch (error) { previewWindow.close(); showToast(error.message, true); return; }
   }
   previewButton.disabled = true;
   try {
+    if (window.prepareImportedProject) await window.prepareImportedProject(requestedJobId);
     const job = await api(`/api/jobs/${requestedJobId}/build-webgl`, { method: "POST", body: "{}" });
     window.dispatchEvent(new CustomEvent("mainflow:job-update", { detail: job }));
     if (requestedJobId !== currentJobId) return;
@@ -988,6 +1106,28 @@ async function openOrBuildPreview() {
 function renderFeatureWorkspace(job) {
   const cards = job.feature_cards?.length ? job.feature_cards : job.features;
   const awaiting = job.status === "awaiting_confirmation";
+  const comparison = featureComparison?.jobId === job.job_id
+    && Number(job.feature_revision || 0) > featureComparison.revision ? featureComparison : null;
+  let added = 0;
+  let changed = 0;
+  const decorated = cards.map((feature) => {
+    if (!comparison) return feature;
+    const previous = comparison.features.get(feature.name);
+    if (!previous) { added += 1; return { ...feature, changeLabel: "새 Feature" }; }
+    if (previous !== feature.description) { changed += 1; return { ...feature, changeLabel: "내용 변경" }; }
+    return feature;
+  });
+  const removed = comparison ? [...comparison.features.keys()].filter(name => !cards.some(feature => feature.name === name)).length : 0;
+  featureChangeSummary.hidden = !comparison;
+  if (comparison) featureChangeSummary.textContent = `재분석 변경: 추가 ${added}개 · 내용 변경 ${changed}개 · 제거 ${removed}개`;
+  const query = featureSearch.value.trim().toLocaleLowerCase();
+  const origin = featureOriginFilter.value;
+  const visibleCards = decorated.filter(feature =>
+    (origin === "all" || feature.origin === origin)
+    && (!query || [feature.feature_id, feature.name, feature.description].some(value => String(value || "").toLocaleLowerCase().includes(query))),
+  );
+  featureVisibleCount.textContent = `${visibleCards.length}/${cards.length}개 표시`;
+  featureEmpty.hidden = visibleCards.length > 0;
   featureCount.textContent = `${cards.length}개`;
   featureDecisionArea.classList.toggle("is-hidden", !awaiting);
   featureHeading.textContent = awaiting ? "조합 예정 Feature" : "Feature 개발 현황";
@@ -1012,16 +1152,19 @@ function renderFeatureWorkspace(job) {
 
   const shouldAssemble = job.feature_validation_complete
     && !["analyzing_features", "awaiting_confirmation"].includes(job.status);
+  featureControls.hidden = shouldAssemble;
+  featureChangeSummary.hidden = shouldAssemble || !comparison;
+  featureEmpty.hidden = shouldAssemble || visibleCards.length > 0;
   if (!shouldAssemble) {
     featureViewMode = "cards";
     window.clearTimeout(featureMergeTimer);
     featureList.classList.remove("is-hidden", "feature-list--merging");
     gameAssembly.classList.add("is-hidden");
-    renderFeatures(cards);
+    renderFeatures(visibleCards);
     return;
   }
   if (featureViewMode === "cards") {
-    renderFeatures(cards);
+    renderFeatures(visibleCards);
     beginFeatureMerge(job);
     return;
   }
@@ -1086,6 +1229,7 @@ function renderFeatures(features) {
     item.innerHTML = `
       <div class="feature-card__top">
         <span class="origin origin--${escapeHtml(feature.origin)}">${originLabel(feature.origin)}</span>
+        ${feature.changeLabel ? `<span class="feature-card__change">${escapeHtml(feature.changeLabel)}</span>` : ""}
         <code>${escapeHtml(featureId)}</code>
       </div>
       <div class="feature-card__status">
@@ -1243,6 +1387,7 @@ function renderGameAssembly(job) {
 async function decide(action) {
   if (!currentJobId) return;
   let body = "{}";
+  let comparison = null;
   if (action === "reject") {
     const feedback = rejectFeedback.value.trim();
     if (!feedback) {
@@ -1251,6 +1396,8 @@ async function decide(action) {
       return;
     }
     body = JSON.stringify({ feedback });
+    const cards = currentJob.feature_cards?.length ? currentJob.feature_cards : currentJob.features;
+    comparison = { jobId: currentJobId, revision: Number(currentJob.feature_revision || 0), features: new Map(cards.map(feature => [feature.name, feature.description])) };
     openedCriteriaByFeature.clear();
     checklistScrollByFeature.clear();
   }
@@ -1258,6 +1405,7 @@ async function decide(action) {
   document.querySelector("#reject-button").disabled = true;
   try {
     const job = await api(`/api/jobs/${currentJobId}/${action}`, { method: "POST", body });
+    if (comparison) featureComparison = comparison;
     if (action === "reject") rejectFeedback.value = "";
     lastAppliedPollSequence = ++pollRequestSequence;
     renderJob(job);
@@ -1330,6 +1478,8 @@ featureList.addEventListener("keydown", (event) => {
   event.preventDefault();
   toggleFeatureCard(card);
 });
+featureSearch.addEventListener("input", () => { if (currentJob) renderFeatureWorkspace(currentJob); });
+featureOriginFilter.addEventListener("change", () => { if (currentJob) renderFeatureWorkspace(currentJob); });
 requestForm.addEventListener("submit", (event) => event.preventDefault());
 document.querySelector("#save-models").addEventListener("click", () => saveModels().catch((error) => showToast(error.message, true)));
 document.querySelector("#generate-button").addEventListener("click", () => startJob("generate"));
@@ -1337,6 +1487,7 @@ document.querySelector("#test-generate-button").addEventListener("click", () => 
 document.querySelector("#confirm-button").addEventListener("click", () => decide("confirm"));
 document.querySelector("#reject-button").addEventListener("click", () => decide("reject"));
 openUnityButton.addEventListener("click", openUnityEditor);
+openProjectFolderButton.addEventListener("click", openProjectFolder);
 previewButton.addEventListener("click", openOrBuildPreview);
 stopButton.addEventListener("click", stopJob);
 initialize();

@@ -926,13 +926,43 @@ Return the required structured report.
                 flush=True,
             )
             try:
-                repair = self.runner.run(
-                    project_root=project_root,
-                    prompt=_repair_prompt(feedback, attempt + 1, phase=phase),
-                    schema=COMPLETION_SCHEMA,
-                    audit_directory=self.audit_root / phase / f"repair_{attempt + 1:02d}",
-                    timeout_seconds=min(self.settings.invocation_timeout_seconds, remaining),
-                )
+                repair_prompt = _repair_prompt(feedback, attempt + 1, phase=phase)
+                try:
+                    repair = self.runner.run(
+                        project_root=project_root,
+                        prompt=repair_prompt,
+                        schema=COMPLETION_SCHEMA,
+                        audit_directory=self.audit_root / phase / f"repair_{attempt + 1:02d}",
+                        timeout_seconds=min(self.settings.invocation_timeout_seconds, remaining),
+                    )
+                except RuntimeError as error:
+                    if not str(error).startswith("CODEX_OUTPUT_LIMIT:"):
+                        raise
+                    pending_snapshot.restore(project_root)
+                    _normalize_windows_project_permissions(project_root)
+                    retry_remaining = deadline - time.monotonic()
+                    if retry_remaining <= 0:
+                        raise
+                    self._record(
+                        f"{self.provider}_{phase}_repair_output_retry_{attempt + 1}",
+                        {"reason": "Codex response exceeded its output token limit"},
+                    )
+                    repair = self.runner.run(
+                        project_root=project_root,
+                        prompt=(
+                            repair_prompt
+                            + "\nThe previous response exceeded the output token limit. "
+                            + "Make the source fix, then return only a compact JSON completion. "
+                            + "Keep summary under 120 words and omit code, logs, and repeated whitespace.\n"
+                        ),
+                        schema=COMPLETION_SCHEMA,
+                        audit_directory=self.audit_root
+                        / phase
+                        / f"repair_{attempt + 1:02d}_output_retry",
+                        timeout_seconds=min(
+                            self.settings.invocation_timeout_seconds, retry_remaining
+                        ),
+                    )
                 _require_agent_completion(
                     repair,
                     f"{phase} repair {attempt + 1}",
@@ -1020,12 +1050,19 @@ def _require_agent_completion(
     response = result.final_response
     blockers = response.get("implementation_blockers", [])
     unresolved = response.get("unresolved_requirements", [])
+    consumed_marker_is_expected = (
+        allow_host_validation_pending
+        and phase.startswith("final_validation")
+        and response.get("host_validation_pending") is True
+        and bool(response.get("changed_files"))
+    )
     if (
         response.get("status") == "completed"
         and not blockers
         and isinstance(unresolved, list)
         and all(
             _is_host_only_note(item)
+            or (consumed_marker_is_expected and _is_consumed_generation_marker_note(item))
             or (
                 allow_host_validation_pending
                 and response.get("host_validation_pending") is True
@@ -1041,6 +1078,17 @@ def _require_agent_completion(
     detail = "; ".join(str(item) for item in unresolved[:5]) if isinstance(unresolved, list) else ""
     suffix = f" Unresolved: {detail}" if detail else ""
     raise RuntimeError(f"AGENT_IMPLEMENTATION_INCOMPLETE ({phase}): {summary}.{suffix}")
+
+
+def _is_consumed_generation_marker_note(item: Any) -> bool:
+    if not isinstance(item, str) or "\n" in item:
+        return False
+    normalized = " ".join(item.lower().split()).rstrip(".")
+    return (
+        "assets/gametemplate/generated/generationrequest.json" in normalized
+        and any(word in normalized for word in ("absent", "missing", "not found"))
+        and not any(word in normalized for word in ("source", "script", "compile"))
+    )
 
 
 def _only_host_validation_pending(response: dict[str, Any]) -> bool:
@@ -1329,7 +1377,9 @@ Read every file below before editing code:
 - every JSON file in `Assets/GameTemplate/Generated/Design/`
 - `Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json`
 - `Assets/GameTemplate/Generated/AssetRequests/sound_asset_request.json`
-- `Assets/GameTemplate/Generated/GenerationRequest.json`
+- `Assets/GameTemplate/Generated/GenerationRequest.json` only if it exists. This is a
+  one-use rebuild marker deleted by Unity after scene assembly; its absence during a
+  validation repair is expected and must not be reported as an unresolved requirement.
 - `Assets/GameTemplate/Runtime/Core/IGeneratedFeatureModule.cs`
 - existing runtime and editor scripts under `Assets/GameTemplate/`
 
@@ -1396,8 +1446,9 @@ Read every file below before editing code:
 - Keep every live HUD label at least 14px. Set both Text overflow modes to Wrap or
   Truncate, never Overflow. Give wrapped text enough height to remain readable;
   shrinking the font below 14px or merely clipping required values is not a layout fix.
-  The safe width is panel width minus twice its 8-percent inset (capped at 24 screen
-  pixels per side). Size status text, health/XP bars, and icons to that width before
+  When a generated frame is requested, reserve at least 32 reference pixels on each
+  side of its live content and give the panel at least 104 reference pixels of height.
+  Size status text, health/XP bars, and icons to that width before
   creating their RectTransforms; split a crowded panel into separate panels.
 - Put each live HUD text group and transient announcement inside an anchored uGUI panel with
   a readable backing behind live text. Keep text colors
@@ -1417,9 +1468,10 @@ Read every file below before editing code:
   Image components must stay within their panel and must not consume pointer input. Preserve
   the dark panel fallback and legible text if generated artwork is unavailable or too bright.
   Treat the artwork as a nine-slice decoration: its source pixel dimensions do not define the
-  panel's layout. The image reserves the middle 84 percent for live content and keeps
-  its ornamental exterior transparent. Place labels, gauges and buttons within an
-  8-percent inset (up to 24 screen pixels per side). Minor pixel rounding is tolerated;
+  panel's layout. The source outer quarter is reserved for corners and the middle half
+  is quiet backing. Keep the ornamental exterior transparent. Place labels, gauges and
+  buttons at least 32 reference pixels inside the panel. Do not place persistent HUD
+  status panels at the center of the gameplay view. Minor pixel rounding is tolerated;
   actual clipping and unreadable overlap are not. If several data groups crowd a panel,
   create a second anchored decorated panel in free screen space and move one complete
   group there. Do not shrink text or hide required data just to pass the audit.
@@ -1435,6 +1487,9 @@ Read every file below before editing code:
   within the implemented movement envelope. The host records normal-run duration when a real
   controls playtest is available; author content that supports the target without artificial gates.
 - Disable or remove the copied `PrototypeSceneController` IMGUI debug panel in the finished game.
+  Keep the assembled `GeneratedGame/Environment`, `GeneratedGame/Entities`, and
+  `GeneratedGame/UI` root names unchanged. `Component.name` renames its GameObject;
+  put a named controller on a child object instead of renaming a required root.
   `OnGUI`, loose debug labels, and unstyled test buttons do not count as player-facing UI. If no
   generated image asset is available, use restrained solid uGUI shapes and the built-in
   font; never leave gameplay unreadable behind placeholder patterns.
@@ -1454,6 +1509,12 @@ Read every file below before editing code:
   Apply the selected effect
   directly or through a subscribed `Selected` handler; a button calling `Select(index)` alone
   is incomplete.
+  Before finishing the first implementation, inspect the actual `UpgradePool` in the assembled
+  scene. For each entry, count active non-UI `IGameplayStatSource` components that return a finite
+  value for its exact `observableStatId`; the count must be one. In particular, a blueprint
+  option such as `upgrade_1` declaring `weapon_damage` needs the weapon's authoritative damage
+  component to expose `weapon_damage`, not a detached mirror value. Ensure selection mutates
+  that same component. Repair all pool entries together before waiting for the level-up smoke test.
 - When an upgrade can be previewed before purchase, its player-facing panel must show the current
   and projected post-upgrade values (`before -> after`) for every affected combat stat, including
   damage, attacks per second/cooldown, range, and splash radius when applicable. Use the same
@@ -1694,6 +1755,9 @@ JSON. Keep already working requested features intact. Do not create or modify `.
 hand-edit `Bootstrap.unity`; let the host assembler regenerate bindings. Do not create or modify
 `.asmdef`/`.asmref` files and do not add dynamic `Assembly.Load` workarounds. Keep one public
 MonoBehaviour per filename-matched `.cs` file and preserve every existing generated module ID.
+`Assets/GameTemplate/Generated/GenerationRequest.json` is an optional one-use rebuild marker.
+Unity deletes it after assembly. Its absence during this repair is expected; do not recreate it
+or list it as an unresolved requirement. The host will run Unity validation after your edits.
 For `UNITY_MODULE_DEPENDENCY_INVALID` or a missing service in `OnInitialize`, inspect both
 modules and their IDs. Put the provider before its consumer in `GameTemplateConfig.asset`
 `selectedModules` without removing either module; then let the host rerun Unity validation.

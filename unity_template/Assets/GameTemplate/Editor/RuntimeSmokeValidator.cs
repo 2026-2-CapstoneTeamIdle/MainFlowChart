@@ -44,6 +44,10 @@ namespace TeamIdle.GameTemplate.Editor
         private static GameObject player;
         private static GameObject testWall;
         private static Rigidbody2D playerBody;
+        private static SpriteRenderer animatedPlayerRenderer;
+        private static Animator animatedPlayerAnimator;
+        private static Sprite firstAnimationSprite;
+        private static bool movingAnimationFrameChanged;
         private static AirDashModule airDash;
         private static WallClimbModule wallClimb;
         private static bool movementTest;
@@ -110,6 +114,10 @@ namespace TeamIdle.GameTemplate.Editor
             failureDetail = string.Empty;
             traversalPhase = 0;
             movementTest = false;
+            animatedPlayerRenderer = null;
+            animatedPlayerAnimator = null;
+            firstAnimationSprite = null;
+            movingAnimationFrameChanged = false;
             airDashObserved = false;
             validationPlan = null;
             activeGenre = string.Empty;
@@ -238,6 +246,15 @@ namespace TeamIdle.GameTemplate.Editor
                         return;
                     }
                 }
+                if (
+                    IsAgentHarnessProject()
+                    && bootstrap.Config.Genre == "SurvivorLike"
+                    && !ValidateSurvivorUpgradePool(out var upgradeFailure)
+                )
+                {
+                    Finish(false, "runtime.survivor_upgrade_contract: " + upgradeFailure);
+                    return;
+                }
                 if (IsAgentHarnessProject() && !ValidateAgentHarnessUi(out var uiFailure))
                 {
                     Finish(false, "runtime.ui_quality: " + uiFailure);
@@ -256,6 +273,24 @@ namespace TeamIdle.GameTemplate.Editor
                 {
                     initialPosition = player.transform.position;
                     playerBody = player.GetComponent<Rigidbody2D>();
+                    var animationDriver =
+                        player.GetComponentInChildren<GeneratedSpriteAnimationDriver>(true);
+                    if (animationDriver != null)
+                    {
+                        animatedPlayerRenderer = animationDriver.GetComponent<SpriteRenderer>();
+                        animatedPlayerAnimator = animationDriver.GetComponent<Animator>();
+                        if (
+                            animatedPlayerAnimator == null
+                            || animatedPlayerAnimator.runtimeAnimatorController == null
+                        )
+                        {
+                            animatedPlayerRenderer = null;
+                        }
+                        else
+                        {
+                            firstAnimationSprite = animatedPlayerRenderer.sprite;
+                        }
+                    }
                 }
                 airDash = UnityEngine.Object.FindFirstObjectByType<AirDashModule>();
                 wallClimb = UnityEngine.Object.FindFirstObjectByType<WallClimbModule>();
@@ -267,6 +302,21 @@ namespace TeamIdle.GameTemplate.Editor
             }
             if (frames < 10)
                 return;
+            if (animatedPlayerRenderer != null && firstAnimationSprite == null)
+            {
+                firstAnimationSprite = animatedPlayerRenderer.sprite;
+            }
+            if (
+                animatedPlayerRenderer != null
+                && firstAnimationSprite != null
+                && animatedPlayerRenderer.sprite != firstAnimationSprite
+                && animatedPlayerAnimator != null
+            )
+            {
+                var state = animatedPlayerAnimator.GetCurrentAnimatorStateInfo(0);
+                movingAnimationFrameChanged |=
+                    state.IsName("Base Layer.run") || state.IsName("Base Layer.walk");
+            }
             if (!movementTest)
             {
                 if (activeGenre == "TowerDefense")
@@ -324,6 +374,16 @@ namespace TeamIdle.GameTemplate.Editor
                         Finish(
                             false,
                             "runtime.horizontal_movement: right input must move Player by at least 0.1"
+                        );
+                        return;
+                    }
+
+                    if (animatedPlayerRenderer != null && !movingAnimationFrameChanged)
+                    {
+                        Finish(
+                            false,
+                            "runtime.character_animation_static: generated player sprite "
+                                + "did not advance through run/walk frames while moving"
                         );
                         return;
                     }
@@ -1725,8 +1785,19 @@ namespace TeamIdle.GameTemplate.Editor
             out float value
         )
         {
+            return TryFindGameplayStatSource(statId, out source, out value, out _);
+        }
+
+        private static bool TryFindGameplayStatSource(
+            string statId,
+            out MonoBehaviour source,
+            out float value,
+            out int matches
+        )
+        {
             source = null;
             value = 0f;
+            matches = 0;
             foreach (var component in SceneObjects<MonoBehaviour>())
             {
                 if (
@@ -1742,15 +1813,55 @@ namespace TeamIdle.GameTemplate.Editor
                 {
                     continue;
                 }
-                if (source != null)
-                {
-                    source = null;
-                    return false;
-                }
+                matches++;
                 source = component;
                 value = observed;
             }
-            return source != null;
+            if (matches != 1)
+            {
+                source = null;
+                value = 0f;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool ValidateSurvivorUpgradePool(out string issue)
+        {
+            issue = string.Empty;
+            var upgrades = UnityEngine.Object.FindFirstObjectByType<UpgradeSelectionSystemModule>();
+            if (upgrades == null || upgrades.UpgradePool.Count == 0)
+            {
+                return true;
+            }
+
+            var failures = new List<string>();
+            foreach (var definition in upgrades.UpgradePool)
+            {
+                var upgradeId = definition?.upgradeId ?? "unknown";
+                var statId = definition?.observableStatId?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(statId))
+                {
+                    failures.Add($"{upgradeId}: observableStatId is missing");
+                    continue;
+                }
+                if (
+                    definition.expectedStatChange != "change"
+                    && definition.expectedStatChange != "increase"
+                    && definition.expectedStatChange != "decrease"
+                )
+                {
+                    failures.Add($"{upgradeId}: expectedStatChange is invalid");
+                }
+                if (!TryFindGameplayStatSource(statId, out _, out _, out var matches))
+                {
+                    failures.Add(
+                        $"{upgradeId}: '{statId}' has {matches} live gameplay stat sources; expected 1"
+                    );
+                }
+            }
+            issue = string.Join("; ", failures);
+            return failures.Count == 0;
         }
 
         private static bool StatChangedInExpectedDirection(
@@ -1973,14 +2084,12 @@ namespace TeamIdle.GameTemplate.Editor
             }
             goalActor = UnityEngine.Object.FindFirstObjectByType<PrototypeGoal>();
             collectibles = UnityEngine.Object.FindObjectsByType<PrototypeCollectible>(
+                FindObjectsInactive.Include,
                 FindObjectsSortMode.None
             );
             Array.Sort(collectibles, (left, right) => string.CompareOrdinal(left.name, right.name));
             compactPlatformer =
-                LevelPlan.Load().zones.Count == 1
-                && checkpoint == null
-                && hazard == null
-                && collectibles.Length == 0;
+                LevelPlan.Load().zones.Count == 1 && checkpoint == null && hazard == null;
             if (compactPlatformer)
             {
                 if (
@@ -1989,6 +2098,7 @@ namespace TeamIdle.GameTemplate.Editor
                     || stageController == null
                     || playerHealth == null
                     || goalActor == null
+                    || (collectibleSystem.RequiredCount > 0 && collectibles.Length == 0)
                 )
                 {
                     Finish(false, "runtime.validation_fixture_missing");
@@ -2086,7 +2196,24 @@ namespace TeamIdle.GameTemplate.Editor
         private static void BeginCollectibleTest()
         {
             traversalPhase = 10;
-            while (collectibleIndex < collectibles.Length && collectibles[collectibleIndex] == null)
+            // Traversal may collect a gem before this phase starts. That is valid gameplay
+            // evidence, so do not try to collect the inactive object a second time.
+            if (collectibleSystem.RequirementMet)
+            {
+                if (collectibleSystem.CollectedCount > 0)
+                {
+                    MarkCausalTransition("platformer.collectible_to_progress");
+                }
+                BeginGoalTest();
+                return;
+            }
+            while (
+                collectibleIndex < collectibles.Length
+                && (
+                    collectibles[collectibleIndex] == null
+                    || !collectibles[collectibleIndex].isActiveAndEnabled
+                )
+            )
             {
                 collectibleIndex++;
             }

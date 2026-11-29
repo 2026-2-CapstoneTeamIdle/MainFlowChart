@@ -284,7 +284,11 @@ def logic_analysis_node(state: LogicAnalysisAgentInput) -> LogicAnalysisAgentOut
         report = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_PROJECT_REPORT", "")
         if report:
             Path(report).write_text(state["project_id"], encoding="utf-8")
-        log("승인된 Feature별 Checklist를 Feature당 기본 10개 항목부터 작성합니다.")
+        selected_count = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE")
+        if selected_count:
+            log(f"승인된 Feature별 Checklist를 Feature당 {selected_count}개 작성합니다.")
+        else:
+            log("승인된 Feature별 Checklist를 Feature당 기본 10개 항목부터 작성합니다.")
         generator = create_checklist_generator_from_environment(project_root)
         published_feature_ids: set[str] = set()
 

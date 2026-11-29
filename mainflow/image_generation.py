@@ -56,7 +56,11 @@ KIND_PROMPTS: dict[ImageKind, str] = {
         "matching underground fill and variation tiles"
     ),
     "illustration": "A 2D card illustration",
-    "background": "A 2D game background scene",
+    "background": (
+        "A repeatable 2D game background scene with a continuous horizon and matching left "
+        "and right edges. Use distributed scenery rather than a dominant unique landmark "
+        "such as a large moon, sun, castle, or title, because the image repeats during play"
+    ),
 }
 
 STYLE_PALETTES: dict[ImageStyle, tuple[RGBA, RGBA, RGBA]] = {
@@ -210,6 +214,14 @@ def is_animated_character(plan: ImageAssetPlan, genre: GenreProfile) -> bool:
 
 def build_prompt(plan: ImageAssetPlan, request: AssetGenerationRequest) -> str:
     background = TRANSPARENT_PROMPT if plan.transparent else OPAQUE_PROMPT
+    width, height = plan.size
+    dimensions = (
+        f"Design for a final {width}x{height} pixel canvas (width x height, "
+        f"aspect ratio {width}:{height}). Keep the subject's natural proportions; "
+        "use transparent padding instead of stretching it to fill the canvas. "
+        if plan.kind in {"sprite", "portrait"}
+        else f"Design for a final {width}x{height} pixel canvas (width x height). "
+    )
     pose = (
         f"{ANIMATION_BASE_POSE_PROMPT}. " if is_animated_character(plan, request["genre"]) else ""
     )
@@ -217,6 +229,7 @@ def build_prompt(plan: ImageAssetPlan, request: AssetGenerationRequest) -> str:
         f'{KIND_PROMPTS[plan.kind]} for the {request["genre"]} game "{request["game_title"]}": '
         f"{plan.description} (role: {plan.purpose}). "
         f"{pose}"
+        f"{dimensions}"
         f"Art style: {STYLE_PROMPTS[request['image_style']]}. "
         f"Mood: {MOOD_PROMPTS[request['mood_style']]}. "
         f"Viewpoint: {VIEWPOINT_PROMPTS[request['viewpoint']]}. "

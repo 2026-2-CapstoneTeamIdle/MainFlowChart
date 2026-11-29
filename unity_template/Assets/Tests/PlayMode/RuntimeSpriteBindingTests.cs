@@ -62,5 +62,70 @@ namespace TeamIdle.GameTemplate.VisualTests
             Object.Destroy(fast);
             Object.Destroy(texture);
         }
+
+        [UnityTest]
+        public IEnumerator PlayerBindingDoesNotReplaceOrbitingAttackArt()
+        {
+            var host = new GameObject("RuntimeSpriteBindingHost");
+            var binder = host.AddComponent<GeneratedRuntimeSpriteBinder>();
+            var texture = new Texture2D(4, 2);
+            var playerSprite = Sprite.Create(texture, new Rect(0f, 0f, 2f, 2f), Vector2.zero);
+            var attackSprite = Sprite.Create(texture, new Rect(2f, 0f, 2f, 2f), Vector2.zero);
+            binder.Register("player_sprite", "Player", playerSprite);
+
+            var player = new GameObject("Player", typeof(SpriteRenderer));
+            var orb = new GameObject("MagicOrb", typeof(SpriteRenderer));
+            orb.transform.SetParent(player.transform, false);
+            var playerRenderer = player.GetComponent<SpriteRenderer>();
+            var orbRenderer = orb.GetComponent<SpriteRenderer>();
+            yield return null;
+
+            Assert.That(playerRenderer.sprite, Is.EqualTo(playerSprite));
+            Assert.That(orbRenderer.sprite, Is.Null);
+
+            binder.Register("primary_attack_visual", "MagicOrb", attackSprite);
+            Assert.That(orbRenderer.sprite, Is.EqualTo(attackSprite));
+
+            Object.Destroy(player);
+            Object.Destroy(host);
+            Object.Destroy(playerSprite);
+            Object.Destroy(attackSprite);
+            Object.Destroy(texture);
+        }
+
+        [UnityTest]
+        public IEnumerator AspectFitKeepsRuntimeSpriteProportionsUnderUnevenParentScale()
+        {
+            var host = new GameObject("RuntimeSpriteBindingHost");
+            var binder = host.AddComponent<GeneratedRuntimeSpriteBinder>();
+            var texture = new Texture2D(4, 8);
+            var sprite = Sprite.Create(
+                texture,
+                new Rect(0f, 0f, 4f, 8f),
+                Vector2.zero,
+                4f,
+                0,
+                SpriteMeshType.FullRect
+            );
+            binder.Register("enemy_sprite", "Enemy_", sprite);
+
+            var enemy = new GameObject("Enemy_1");
+            enemy.transform.localScale = new Vector3(2f, 3f, 1f);
+            var art = new GameObject("Art", typeof(SpriteRenderer));
+            art.transform.SetParent(enemy.transform, false);
+            var renderer = art.GetComponent<SpriteRenderer>();
+            yield return null;
+
+            Assert.That(renderer.sprite, Is.EqualTo(sprite));
+            Assert.That(
+                renderer.bounds.size.x / renderer.bounds.size.y,
+                Is.EqualTo(sprite.bounds.size.x / sprite.bounds.size.y).Within(0.01f)
+            );
+
+            Object.Destroy(enemy);
+            Object.Destroy(host);
+            Object.Destroy(sprite);
+            Object.Destroy(texture);
+        }
     }
 }

@@ -74,6 +74,18 @@ namespace TeamIdle.GameTemplate.Common
                             continue;
                         }
 
+                        if (
+                            binding.assetId == "hud_panel_frame"
+                            && !CanUsePanelFrame(image, binding.sprite)
+                        )
+                        {
+                            image.sprite = null;
+                            image.type = UnityEngine.UI.Image.Type.Simple;
+                            image.color = new Color(0.035f, 0.06f, 0.12f, 1f);
+                            image.raycastTarget = false;
+                            continue;
+                        }
+
                         if (image.sprite != binding.sprite)
                         {
                             image.sprite = binding.sprite;
@@ -92,6 +104,84 @@ namespace TeamIdle.GameTemplate.Common
                     }
                 }
             }
+        }
+
+        public static bool CanUsePanelFrame(UnityEngine.UI.Image image, Sprite sprite)
+        {
+            if (image == null || sprite == null)
+            {
+                return false;
+            }
+
+            var panel = image.rectTransform;
+            var bounds = panel.rect;
+            ConfigurePanelFrameScale(image, sprite);
+            var referencePixelsPerUnit =
+                image.canvas == null ? 100f : image.canvas.referencePixelsPerUnit;
+            var scale =
+                Mathf.Max(0.01f, sprite.pixelsPerUnit / referencePixelsPerUnit)
+                * image.pixelsPerUnitMultiplier;
+            var horizontalInset = Mathf.Max(32f, sprite.border.x / scale, sprite.border.z / scale);
+            var verticalInset = Mathf.Max(32f, sprite.border.y / scale, sprite.border.w / scale);
+            if (
+                bounds.width < horizontalInset * 2f + 120f
+                || bounds.height < verticalInset * 2f + 40f
+            )
+            {
+                return false;
+            }
+
+            var contentRoot = image.transform;
+            if (
+                contentRoot.childCount == 0
+                && image.transform.parent != null
+                && image.transform.parent.name.Contains("Panel", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                contentRoot = image.transform.parent;
+            }
+            foreach (
+                var graphic in contentRoot.GetComponentsInChildren<UnityEngine.UI.Graphic>(true)
+            )
+            {
+                if (graphic == image || graphic.transform == contentRoot)
+                {
+                    continue;
+                }
+
+                var content = RectTransformUtility.CalculateRelativeRectTransformBounds(
+                    panel,
+                    graphic.rectTransform
+                );
+                if (
+                    content.min.x < bounds.xMin + horizontalInset
+                    || content.max.x > bounds.xMax - horizontalInset
+                    || content.min.y < bounds.yMin + verticalInset
+                    || content.max.y > bounds.yMax - verticalInset
+                )
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public static void ConfigurePanelFrameScale(UnityEngine.UI.Image image, Sprite sprite)
+        {
+            if (image == null || sprite == null)
+            {
+                return;
+            }
+            var referencePixelsPerUnit =
+                image.canvas == null ? 100f : image.canvas.referencePixelsPerUnit;
+            var pixelsPerUnit = Mathf.Max(0.01f, sprite.pixelsPerUnit / referencePixelsPerUnit);
+            image.pixelsPerUnitMultiplier = Mathf.Max(
+                1f,
+                sprite.border.x / (32f * pixelsPerUnit),
+                sprite.border.y / (32f * pixelsPerUnit),
+                sprite.border.z / (32f * pixelsPerUnit),
+                sprite.border.w / (32f * pixelsPerUnit)
+            );
         }
 
         private static void HideFallbackBacking(UnityEngine.UI.Image decoration)

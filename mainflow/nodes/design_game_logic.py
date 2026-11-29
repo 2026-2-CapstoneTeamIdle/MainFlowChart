@@ -46,6 +46,7 @@ from game_pipeline.repair_loop import validate_and_repair
 from game_pipeline.requirement_constraints import forbids_player_projectiles
 from game_pipeline.scene_visual_assets import with_scene_visual_assets
 from game_pipeline.unity_project_validator import UnityProjectValidator
+from game_pipeline.visual_asset_sizing import size_image_request_for_project
 from mainflow.ArtifactManager import ArtifactManager
 from mainflow.contracts import (
     CONTRACT_VERSION,
@@ -1202,6 +1203,41 @@ def design_game_logic_node(
                 "진단용 Unity 소스 컴파일에 통과하면 이미지·사운드 생성과 적용을 계속합니다.",
             ],
         }
+    if draft["status"] == "generated":
+        try:
+            resized_request, measurements = size_image_request_for_project(
+                image_request, generation.project_root
+            )
+            if measurements:
+                if agent_harness_enabled:
+                    _synchronize_agent_asset_contracts(
+                        generation.project_root, design, resized_request, sound_request
+                    )
+                previous_image_reference = image_request_reference
+                image_request_reference = manager.write_json(
+                    state["project_id"],
+                    "game",
+                    "asset_requests/image_asset_request.json",
+                    resized_request,
+                    producer="design_game_logic",
+                    overwrite=True,
+                )
+                image_request = resized_request
+                draft["source_artifacts"] = [
+                    image_request_reference if reference == previous_image_reference else reference
+                    for reference in draft["source_artifacts"]
+                ]
+                size_evidence_reference = manager.write_json(
+                    state["project_id"],
+                    "game",
+                    "asset_requests/image_size_evidence.json",
+                    measurements,
+                    producer="design_game_logic",
+                )
+                draft["source_artifacts"].append(size_evidence_reference)
+                log("씬 표시 크기에 맞춰 캐릭터·오브젝트·UI 이미지 해상도를 조정합니다.")
+        except (OSError, ValueError, KeyError) as sizing_error:
+            log(f"씬 이미지 크기 분석에 실패해 기존 요청을 유지합니다: {sizing_error}")
     return {
         "game_logic_draft": manager.write_json(
             state["project_id"],
