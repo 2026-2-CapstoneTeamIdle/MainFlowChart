@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -164,6 +166,54 @@ def test_revision_completion_requires_host_validation_result(tmp_path, validatio
     assert job.revision_status == ("completed" if validation_status == "passed" else "failed")
 
 
+def test_completed_imported_revision_queues_host_publication(tmp_path, monkeypatch):
+    service = _load_service_module()
+    workspace = tmp_path / "workspace"
+    state_root = workspace / ".localweb"
+    monkeypatch.setattr(service, "WORKSPACE_ROOT", workspace)
+    monkeypatch.setattr(service, "LOCAL_WEB_STATE_ROOT", state_root)
+    project_id = "20261129_01"
+    project = workspace / project_id / "game" / "unity_project"
+    (project / "ProjectSettings").mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    marker = state_root / "imported_sources" / f"{project_id}.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}")
+    request_file = tmp_path / "request.json"
+    request_file.write_text("{}")
+    job = service.WorkflowJob(
+        "a" * 32,
+        "generate",
+        request_file,
+        tmp_path,
+        game_builder="codex_cli",
+        status="completed",
+        revision_status="running",
+        active_revision_id="current",
+        project_id=project_id,
+    )
+    manager = service.WorkflowJobManager(Mock())
+    manager.settings.process_environment.return_value = {}
+
+    def run_worker(_job, command, _environment, **_kwargs):
+        audit = Path(command[-1]).parent
+        (audit / "revision_result.json").write_text(
+            json.dumps({"status": "completed", "summary": "done", "validation_status": "passed"})
+        )
+        return 0
+
+    with patch.object(manager, "_stream_process", side_effect=run_worker):
+        manager._run_revision(job, project, "current")
+    pending = marker.with_name(f"{project_id}.publish.json")
+    assert job.revision_status == "completed"
+    assert json.loads(pending.read_text())["version"] == f"{job.job_id}:1"
+    assert job.snapshot()["source_sync_status"] == "unverified"
+    pending.with_suffix(".error.json").write_text('{"error":"Unity Editor save conflict"}')
+    assert job.snapshot()["source_sync_status"] == "unverified"
+    pending.unlink()
+    assert job.snapshot()["source_sync_status"] == "unverified"
+
+
 def test_revision_rejects_unfinished_or_duplicate_requests(tmp_path):
     service = _load_service_module()
     manager = service.WorkflowJobManager(Mock())
@@ -205,6 +255,715 @@ def test_folder_browser_lists_only_visible_directories(tmp_path):
     ]
     with pytest.raises(ValueError):
         service.browse_project_directories(str(tmp_path / "missing"))
+
+
+def test_import_project_copies_unity_source_and_conversation(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_import", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "external"
+    (source / "ProjectSettings").mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.2.8f1")
+    (source / "Assets").mkdir()
+    (source / "Packages").mkdir()
+    (source / "Assets" / "Game.cs").write_text("class Game {}")
+    (source / "Library").mkdir()
+    (source / "Library" / "cache").write_text("ignore")
+    (source / ".mainflow").mkdir()
+    (source / ".mainflow" / "conversation.json").write_text('{"name":"기존 게임"}')
+    (source / ".mainflow" / "workflow.log").write_text("original log\n")
+    (source / ".mainflow" / "attachments").mkdir()
+    (source / ".mainflow" / "attachments" / "reference.png").write_bytes(b"reference")
+    imported_id = bridge.import_project_folder(source, workspace)
+    target = workspace / imported_id / "game" / "unity_project"
+    assert (target / "Assets" / "Game.cs").is_file()
+    assert not (target / "Library").exists()
+    assert (
+        json.loads((target / ".mainflow" / "conversation.json").read_text())["name"] == "기존 게임"
+    )
+    assert "original log" in (target / ".mainflow" / "workflow.log").read_text()
+    assert (target / ".mainflow" / "attachments" / "reference.png").read_bytes() == b"reference"
+    assert bridge.import_project_folder(target, workspace) == imported_id
+    assert bridge.import_project_folder(source, workspace) == imported_id
+    assert bridge.imported_source(imported_id, workspace) == source
+    (target / "Assets" / "Game.cs").write_text("class Updated {}")
+    preview_support = target / "Assets" / "GameTemplate" / "Editor" / "WebGLPreviewBuilder.cs"
+    preview_support.parent.mkdir(parents=True)
+    preview_support.write_text("injected preview support")
+    bridge.sync_imported_project(imported_id, "publish", workspace)
+    assert (source / "Assets" / "Game.cs").read_text() == "class Updated {}"
+    assert not (source / "Assets" / "GameTemplate" / "Editor" / "WebGLPreviewBuilder.cs").exists()
+    (source / "Assets" / "Game.cs").write_text("class EditedInUnity {}")
+    assert bridge.source_has_changes(imported_id, workspace)
+    bridge.sync_imported_project(imported_id, "prepare", workspace)
+    assert (target / "Assets" / "Game.cs").read_text() == "class EditedInUnity {}"
+    assert not bridge.source_has_changes(imported_id, workspace)
+    (source / "Assets" / "Game.cs").unlink()
+    assert bridge.source_has_changes(imported_id, workspace)
+    bridge.sync_imported_project(imported_id, "prepare", workspace)
+    assert not (target / "Assets" / "Game.cs").exists()
+    (target / "Assets" / "NewGame.cs").write_text("class NewGame {}")
+    bridge.sync_imported_project(imported_id, "publish", workspace)
+    assert (source / "Assets" / "NewGame.cs").exists()
+    (target / "Assets" / "NewGame.cs").unlink()
+    bridge.sync_imported_project(imported_id, "publish", workspace)
+    assert not (source / "Assets" / "NewGame.cs").exists()
+    assert list((source / ".mainflow" / "removed_assets").rglob("NewGame.cs"))
+    (target / ".mainflow" / "conversation.json").write_text('{"name":"수정된 이름"}')
+    bridge.sync_imported_project(imported_id, "metadata", workspace)
+    assert (
+        json.loads((source / ".mainflow" / "conversation.json").read_text())["name"]
+        == "수정된 이름"
+    )
+
+
+def test_imported_project_publish_detects_source_conflict_and_keeps_pending(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_conflict", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    original = source / "Assets" / "Game.cs"
+    original.write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent revision")
+    original.write_text("Unity Editor edit")
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+
+    bridge.process_pending_publications(workspace)
+
+    assert original.read_text() == "Unity Editor edit"
+    assert pending.is_file()
+    assert pending.with_suffix(".error.json").is_file()
+    with pytest.raises(FileExistsError, match="Game.cs"):
+        bridge.publish_imported_revision(project_id, "revision:2", workspace)
+
+
+def test_import_mapping_cannot_be_redirected_from_shared_workspace(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_private_mapping", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "selected"
+    victim = tmp_path / "victim"
+    for project in (source, victim):
+        for directory in ("Assets", "Packages", "ProjectSettings"):
+            (project / directory).mkdir(parents=True)
+        (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
+            "m_EditorVersion: 6000.0.71f1"
+        )
+        (project / "Assets" / "Game.cs").write_text(project.name)
+    project_id = bridge.import_project_folder(source, workspace)
+    public = bridge._import_marker(project_id, workspace)
+    assert "source" not in json.loads(public.read_text())
+    public.write_text(json.dumps({"source": str(victim), "source_hashes": {}}))
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent edit")
+
+    assert bridge.imported_source(project_id, workspace) == source
+    bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "Game.cs").read_text() == "agent edit"
+    assert (victim / "Assets" / "Game.cs").read_text() == "victim"
+
+
+def test_import_publish_detects_edit_after_initial_conflict_check(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_race", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    original = source / "Assets" / "Game.cs"
+    original.write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent revision")
+    check = bridge._check_publish_conflicts
+
+    def editor_saves_after_check(*args):
+        result = check(*args)
+        original.write_text("Unity Editor save")
+        return result
+
+    monkeypatch.setattr(bridge, "_check_publish_conflicts", editor_saves_after_check)
+    with pytest.raises(FileExistsError, match="Game.cs"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert original.read_text() == "Unity Editor save"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+def test_import_publish_exclusive_handle_blocks_concurrent_editor_write(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_file_lock", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    file = tmp_path / "Game.cs"
+    file.write_text("before")
+    with bridge._exclusive_existing_file(file):
+        with pytest.raises(OSError):
+            file.write_text("Editor save")
+    assert file.read_text() == "before"
+
+
+def test_import_publish_rolls_back_earlier_files_when_later_file_conflicts(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_rollback", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    for name in ("A.cs", "B.cs"):
+        (source / "Assets" / name).write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    for name in ("A.cs", "B.cs"):
+        (copy / name).write_text("agent edit")
+    publish_file = bridge._publish_file
+
+    def editor_saves_second_file(working, destination, baseline_hash):
+        if destination.name == "B.cs":
+            destination.write_text("Unity Editor save")
+        return publish_file(working, destination, baseline_hash)
+
+    monkeypatch.setattr(bridge, "_publish_file", editor_saves_second_file)
+    with pytest.raises(FileExistsError, match="B.cs"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "A.cs").read_text() == "original"
+    assert (source / "Assets" / "B.cs").read_text() == "Unity Editor save"
+
+
+def test_import_publish_keeps_editor_write_when_it_matches_agent_result(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_matching_editor_write", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    for name in ("A.cs", "B.cs"):
+        (source / "Assets" / name).write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    for name in ("A.cs", "B.cs"):
+        (copy / name).write_text("agent edit")
+    publish_file = bridge._publish_file
+
+    def editor_writes_matching_result(working, destination, baseline_hash):
+        if destination.name == "A.cs":
+            destination.write_text("agent edit")
+        elif destination.name == "B.cs":
+            raise FileExistsError("later conflict")
+        return publish_file(working, destination, baseline_hash)
+
+    monkeypatch.setattr(bridge, "_publish_file", editor_writes_matching_result)
+    with pytest.raises(FileExistsError, match="later conflict"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "A.cs").read_text() == "agent edit"
+    assert (source / "Assets" / "B.cs").read_text() == "original"
+
+
+def test_import_publish_restores_removed_file_on_later_conflict(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_removed_rollback", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Removed.cs").write_text("original")
+    (source / "Assets" / "Changed.cs").write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "Removed.cs").unlink()
+    (copy / "Changed.cs").write_text("agent edit")
+
+    def reject_change(*_args):
+        raise FileExistsError("Unity Editor save")
+
+    monkeypatch.setattr(bridge, "_publish_file", reject_change)
+    with pytest.raises(FileExistsError, match="Unity Editor save"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "Removed.cs").read_text() == "original"
+
+
+def test_import_publish_preserves_editor_change_during_file_removal(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_remove_editor_change", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    removed_file = source / "Assets" / "Removed.cs"
+    removed_file.write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    (workspace / project_id / "game" / "unity_project" / "Assets" / "Removed.cs").unlink()
+    replace = Path.replace
+
+    def editor_saves_before_removal(path, target):
+        if path == removed_file:
+            path.write_text("Editor save")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", editor_saves_before_removal)
+    with pytest.raises(FileExistsError, match="Removed.cs"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert removed_file.read_text() == "Editor save"
+
+
+def test_import_publish_removes_new_file_on_later_conflict(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_new_rollback", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "A.cs").write_text("new")
+    (copy / "B.cs").write_text("new")
+    publish_file = bridge._publish_file
+
+    def reject_second(working, destination, baseline_hash):
+        if destination.name == "B.cs":
+            raise FileExistsError("Unity Editor save")
+        return publish_file(working, destination, baseline_hash)
+
+    monkeypatch.setattr(bridge, "_publish_file", reject_second)
+    with pytest.raises(FileExistsError, match="Unity Editor save"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert not (source / "Assets" / "A.cs").exists()
+    assert not (source / "Assets" / "B.cs").exists()
+
+
+def test_import_publish_preserves_new_file_changed_by_editor_during_rollback(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_new_editor_change", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "A.cs").write_text("agent edit")
+    (copy / "B.cs").write_text("agent edit")
+    publish_file = bridge._publish_file
+
+    def editor_changes_first_file(working, destination, baseline_hash):
+        if destination.name == "B.cs":
+            (source / "Assets" / "A.cs").write_text("Editor save")
+            raise FileExistsError("later conflict")
+        return publish_file(working, destination, baseline_hash)
+
+    monkeypatch.setattr(bridge, "_publish_file", editor_changes_first_file)
+    with pytest.raises(RuntimeError, match="복구 파일"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "A.cs").read_text() == "Editor save"
+
+
+def test_import_publish_restores_metadata_when_private_receipt_fails(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_metadata_rollback", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings", ".mainflow"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Game.cs").write_text("original")
+    (source / ".mainflow" / "conversation.json").write_text("old metadata")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project"
+    (copy / "Assets" / "Game.cs").write_text("agent edit")
+    (copy / ".mainflow" / "conversation.json").write_text("new metadata")
+    (copy / ".mainflow" / "new.json").write_text("new file")
+
+    def receipt_fails(*_args):
+        raise OSError("private receipt write failed")
+
+    monkeypatch.setattr(bridge, "_write_mapping", receipt_fails)
+    with pytest.raises(OSError, match="private receipt write failed"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "Game.cs").read_text() == "original"
+    assert (source / ".mainflow" / "conversation.json").read_text() == "old metadata"
+    assert not (source / ".mainflow" / "new.json").exists()
+
+
+def test_import_publish_restores_deleted_file_when_archive_creation_fails(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_archive_failure", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Removed.cs").write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "Removed.cs").unlink()
+    mkdir = Path.mkdir
+
+    def fail_archive_mkdir(path, *args, **kwargs):
+        if path == source / ".mainflow" / "removed_assets":
+            raise OSError("archive unavailable")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", fail_archive_mkdir)
+    with pytest.raises(OSError, match="archive unavailable"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "Removed.cs").read_text() == "original"
+    assert "Assets/Removed.cs" in bridge._read_mapping(project_id, workspace)["files"]
+
+
+def test_import_publish_restores_archived_file_when_private_receipt_fails(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_archived_rollback", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Removed.cs").write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "Removed.cs").unlink()
+
+    def receipt_fails(*_args):
+        raise OSError("private receipt write failed")
+
+    monkeypatch.setattr(bridge, "_write_mapping", receipt_fails)
+    with pytest.raises(OSError, match="private receipt write failed"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    assert (source / "Assets" / "Removed.cs").read_text() == "original"
+    assert "Assets/Removed.cs" in bridge._read_mapping(project_id, workspace)["files"]
+
+
+def test_import_publish_keeps_backup_after_partial_existing_write_failure(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_partial_write", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Game.cs").write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (copy / "Game.cs").write_text("agent edit")
+
+    def partial_write(_working, destination, _baseline_hash):
+        destination.write_text("partial")
+        raise OSError("write and immediate recovery failed")
+
+    monkeypatch.setattr(bridge, "_publish_file", partial_write)
+    with pytest.raises(RuntimeError, match="복구 파일"):
+        bridge.sync_imported_project(project_id, "publish", workspace)
+    backups = list((source / ".mainflow" / "publish_transactions").rglob("original/Assets/Game.cs"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "original"
+    assert (source / "Assets" / "Game.cs").read_text() == "partial"
+
+
+def test_import_publish_new_file_is_not_exposed_when_staging_fails(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_staging_failure", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    source = tmp_path / "working.cs"
+    source.write_text("complete content")
+    destination = tmp_path / "Assets" / "Game.cs"
+
+    def staging_fails(_descriptor):
+        raise OSError("staging write failed")
+
+    monkeypatch.setattr(bridge.os, "fsync", staging_fails)
+    with pytest.raises(OSError, match="staging write failed"):
+        bridge._publish_file(source, destination, None)
+    assert not destination.exists()
+    assert not list(destination.parent.glob(".mainflow-publish-*"))
+
+
+def test_malformed_publication_request_does_not_stop_other_projects(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_malformed_queue", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "Game.cs").write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    (workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs").write_text("updated")
+    queue = workspace / ".localweb" / "imported_sources"
+    (queue / "20000101_99.publish.json").write_text("[]")
+    (queue / f"{project_id}.publish.json").write_text('{"version":"revision:2"}')
+
+    bridge.process_pending_publications(workspace)
+
+    assert (queue / "20000101_99.publish.error.json").is_file()
+    assert (source / "Assets" / "Game.cs").read_text() == "updated"
+    assert bridge.publication_status(project_id, "revision:2", workspace) == {"status": "synced"}
+
+
+def test_host_publication_status_requires_private_completion_record(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_receipt", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    project_id = bridge.import_project_folder(source, workspace)
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+    assert bridge.publication_status(project_id, "revision:2", workspace)["status"] == "pending"
+    pending.unlink()
+    assert bridge.publication_status(project_id, "revision:2", workspace)["status"] == "failed"
+
+
+def test_pending_revision_publishes_without_browser_and_is_idempotent(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_pending", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    original = source / "Assets" / "Game.cs"
+    original.write_text("original")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent revision")
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+
+    bridge.process_pending_publications(workspace)
+
+    assert original.read_text() == "agent revision"
+    assert not pending.exists()
+    marker = json.loads(bridge._private_marker(project_id, workspace).read_text())
+    assert marker["published_revision_version"] == "revision:2"
+    original.write_text("later Unity Editor edit")
+    pending.write_text('{"version":"revision:2"}')
+    bridge.process_pending_publications(workspace)
+    assert original.read_text() == "later Unity Editor edit"
+    assert not pending.exists()
+    with pytest.raises(ValueError, match="수정 버전"):
+        bridge.publish_imported_revision(project_id, "obsolete:1", workspace)
+    assert original.read_text() == "later Unity Editor edit"
+
+
+def test_failed_imported_publish_can_be_cancelled_without_losing_workspace_copy(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_cancel", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    original = source / "Assets" / "Game.cs"
+    original.write_text("initial")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets" / "Game.cs"
+    copy.write_text("agent revision")
+    original.write_text("Editor change")
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+    bridge.process_pending_publications(workspace)
+    assert pending.is_file()
+    assert pending.with_suffix(".error.json").is_file()
+    with pytest.raises(ValueError, match="수정 버전"):
+        bridge.cancel_pending_publication(project_id, "other:3", workspace)
+
+    bridge.cancel_pending_publication(project_id, "revision:2", workspace)
+
+    assert bridge.publication_status(project_id, "revision:2", workspace) == {"status": "cancelled"}
+    assert not pending.exists()
+    assert not pending.with_suffix(".error.json").exists()
+    assert original.read_text() == "Editor change"
+    assert copy.read_text() == "agent revision"
+    with pytest.raises(ValueError, match="취소된 수정 버전"):
+        bridge.publish_imported_revision(project_id, "revision:2", workspace)
+
+
+def test_imported_publish_keeps_independent_unity_editor_changes(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_folder_bridge_merge", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = tmp_path / "source"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (source / directory).mkdir(parents=True)
+    (source / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.71f1")
+    (source / "Assets" / "EditorChange.cs").write_text("before")
+    (source / "Assets" / "AgentChange.cs").write_text("before")
+    project_id = bridge.import_project_folder(source, workspace)
+    copy = workspace / project_id / "game" / "unity_project" / "Assets"
+    (source / "Assets" / "EditorChange.cs").write_text("edited in Unity")
+    (copy / "AgentChange.cs").write_text("edited by agent")
+    pending = workspace / ".localweb" / "imported_sources" / f"{project_id}.publish.json"
+    pending.write_text('{"version":"revision:2"}')
+
+    bridge.publish_imported_revision(project_id, "revision:2", workspace)
+
+    assert (source / "Assets" / "EditorChange.cs").read_text() == "edited in Unity"
+    assert (copy / "EditorChange.cs").read_text() == "edited in Unity"
+    assert (source / "Assets" / "AgentChange.cs").read_text() == "edited by agent"
+
+
+def test_import_project_restores_request_and_revision_messages(tmp_path):
+    service = _load_service_module()
+    workspace = tmp_path / "workspace"
+    jobs = workspace / ".localweb" / "jobs"
+    project_id = "20261129_100"
+    project = workspace / project_id / "game" / "unity_project"
+    (project / "ProjectSettings").mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.2.8f1")
+    (project / ".mainflow").mkdir()
+    (project / ".mainflow" / "conversation.json").write_text(
+        json.dumps(
+            {
+                "name": "불러온 게임",
+                "draft": {"condition": "보석 게임"},
+                "request": _request_payload(),
+                "state": {
+                    "game_builder": "codex_cli",
+                    "status": "completed",
+                    "revision_messages": [
+                        {"role": "user", "content": "색을 바꿔줘"},
+                        {"role": "assistant", "content": "수정했습니다."},
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (project / ".mainflow" / "workflow.log").write_text("original log\n", encoding="utf-8")
+    with (
+        patch.object(service, "WORKSPACE_ROOT", workspace),
+        patch.object(service, "JOB_ROOT", jobs),
+    ):
+        manager = service.WorkflowJobManager(Mock())
+        imported = manager.import_project(project_id)
+        assert imported["name"] == "불러온 게임"
+        assert imported["draft"]["condition"] == "보석 게임"
+        assert imported["job"]["revision_messages"][1]["content"] == "수정했습니다."
+        assert "original log" in imported["job"]["logs"]
+        job_id = imported["job"]["job_id"]
+        manager.update_conversation(
+            job_id,
+            service.ProjectConversationUpdate(name="새 이름", draft={"condition": "새 요청"}),
+        )
+        saved = json.loads(
+            (project / ".mainflow" / "conversation.json").read_text(encoding="utf-8")
+        )
+        assert saved["name"] == "새 이름"
+        assert saved["draft"]["condition"] == "새 요청"
+        assert manager.import_project(project_id)["job"]["job_id"] == job_id
 
 
 def test_project_export_blocks_traversal_and_caches(tmp_path):
@@ -483,12 +1242,34 @@ def test_notification_service_worker_is_served_from_origin_root() -> None:
     assert "notificationclick" in response.text
 
 
-def test_web_ui_downloads_host_unity_launcher_for_docker() -> None:
+def test_web_ui_opens_unity_through_windows_bridge() -> None:
     script = (LOCAL_WEB_ROOT / "static" / "app.js").read_text(encoding="utf-8")
 
-    assert 'result.status === "launcher_required"' in script
-    assert "result.launcher_url" in script
-    assert "다운로드된 .cmd 파일을 실행하세요" in script
+    assert 'result.status === "host_bridge_required"' in script
+    assert "127.0.0.1:8769/open-unity-editor" in script
+    assert "다운로드된 .cmd 파일을 실행하세요" not in script
+
+
+def test_unity_editor_endpoint_returns_host_bridge_request(monkeypatch) -> None:
+    sys.path.insert(0, str(LOCAL_WEB_ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_local_web_app_unity_bridge", LOCAL_WEB_ROOT / "app.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(
+        module.job_manager,
+        "open_unity_editor",
+        lambda _job_id: {
+            "status": "host_bridge_required",
+            "project_root": r"C:\workspace\project",
+        },
+    )
+    assert module.open_job_unity_project("test") == {
+        "status": "host_bridge_required",
+        "project_root": r"C:\workspace\project",
+    }
 
 
 def test_web_ui_exposes_provider_specific_harness_settings() -> None:
@@ -571,6 +1352,7 @@ def test_web_generation_only_skips_optional_vlm(
         job_root=job_root,
         status="running",
         stage="workflow",
+        feature_checklist_count=40,
     )
     manager = object.__new__(service.WorkflowJobManager)
     manager.settings = Mock()
@@ -584,9 +1366,24 @@ def test_web_generation_only_skips_optional_vlm(
         manager._run_generation(job)
 
     command = stream.call_args.args[1]
+    environment = stream.call_args.args[2]
+    assert environment["MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE"] == "40"
     assert expected_flag in command
     assert ("--game-test" in command) == (mode == "test-generate")
     assert ("--skip-visual-validation" in command) == (mode == "generate")
+
+
+def test_web_generation_request_checklist_count_choices() -> None:
+    service = _load_service_module()
+    request = service.GenerationRequest(mode="generate", **_request_payload())
+    assert request.feature_checklist_count == 10
+    for count in (10, 20, 30, 40, 50):
+        selected = service.GenerationRequest(
+            mode="generate", feature_checklist_count=count, **_request_payload()
+        )
+        assert selected.feature_checklist_count == count
+    with pytest.raises(ValueError):
+        service.GenerationRequest(mode="generate", feature_checklist_count=15, **_request_payload())
 
 
 def test_settings_store_never_returns_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1058,22 +1855,77 @@ def test_docker_mountinfo_resolves_windows_workspace_path() -> None:
     assert str(result) == (r"C:\Users\leedo\Documents\CapstonDesignII\feat-WebManage\workspace")
 
 
-def test_windows_unity_launcher_targets_host_project() -> None:
-    service = _load_service_module()
-
-    launcher = service._windows_unity_launcher(
-        service.PureWindowsPath(
-            r"C:\Users\leedo\Documents\CapstonDesignII\feat-WebManage\workspace\20261114_02\game\unity_project"
-        ),
-        "6000.0.71f1",
+def test_project_folder_endpoint_returns_host_bridge_request(monkeypatch) -> None:
+    sys.path.insert(0, str(LOCAL_WEB_ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_local_web_app_project_folder", LOCAL_WEB_ROOT / "app.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(
+        module.job_manager,
+        "open_project_folder",
+        lambda _job_id: {"status": "host_bridge_required", "project_root": r"C:\workspace\project"},
     )
 
-    assert "6000.0.71f1\\Editor\\Unity.exe" in launcher
-    assert "workspace\\20261114_02\\game\\unity_project" in launcher
-    assert (
-        'start "" "%MAINFLOW_UNITY%" -projectPath "%MAINFLOW_PROJECT%" -buildTarget win64'
-        in launcher
+    result = module.open_job_project_folder("test")
+    assert result == {"status": "host_bridge_required", "project_root": r"C:\workspace\project"}
+
+
+def test_folder_bridge_restricts_paths_to_workspace(tmp_path: Path) -> None:
+    sys.path.insert(0, str(LOCAL_WEB_ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_local_web_folder_bridge", LOCAL_WEB_ROOT / "host_folder_bridge.py"
     )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    workspace = tmp_path / "workspace"
+    project = workspace / "game" / "unity_project"
+    (project / "ProjectSettings").mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text("6000.0", encoding="utf-8")
+    assert module.resolve_project_folder(str(project), workspace) == project.resolve()
+    with pytest.raises(ValueError, match="Workspace"):
+        module.resolve_project_folder(str(tmp_path), workspace)
+
+
+def test_folder_bridge_launches_matching_unity_editor(tmp_path: Path, monkeypatch) -> None:
+    sys.path.insert(0, str(LOCAL_WEB_ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "mainflow_local_web_unity_bridge", LOCAL_WEB_ROOT / "host_folder_bridge.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    project = tmp_path / "workspace" / "game" / "unity_project"
+    (project / "ProjectSettings").mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
+        "m_EditorVersion: 6000.0.71f1\n", encoding="utf-8"
+    )
+    editor_root = tmp_path / "Unity" / "Editor"
+    editor = editor_root / "6000.0.71f1" / "Editor" / "Unity.exe"
+    editor.parent.mkdir(parents=True)
+    editor.touch()
+    monkeypatch.delenv("UNITY_EDITOR_PATH", raising=False)
+    with patch.object(module.subprocess, "Popen") as launch:
+        assert module.launch_unity_editor(project, editor_root=editor_root) == project
+    expected = [str(editor), "-projectPath", str(project)]
+    if os.name == "nt":
+        expected.extend(["-buildTarget", "win64"])
+        assert "creationflags" in launch.call_args.kwargs
+    else:
+        assert launch.call_args.kwargs["start_new_session"] is True
+        assert "creationflags" not in launch.call_args.kwargs
+    assert launch.call_args.args[0] == expected
+    with (
+        patch.object(module, "os", SimpleNamespace(name="posix", environ=os.environ)),
+        patch.object(module.subprocess, "Popen") as linux_launch,
+    ):
+        assert module.launch_unity_editor(project, editor_root=editor_root) == project
+    assert linux_launch.call_args.args[0] == [str(editor), "-projectPath", str(project)]
+    assert linux_launch.call_args.kwargs["start_new_session"] is True
+    assert "creationflags" not in linux_launch.call_args.kwargs
 
 
 def test_cancel_stops_running_process_tree_and_preserves_cancelled_state(

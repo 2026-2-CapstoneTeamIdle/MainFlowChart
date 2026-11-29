@@ -5,6 +5,37 @@ const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../CI/CD/LocalWeb/static/conversation.js"), "utf8");
 
+test("imported revision waits for the host publication receipt", async () => {
+  const job = { job_id: "J", project_id: "20261129_100", revision_status: "completed", revision_messages: [{ role: "user" }, { role: "assistant" }], source_sync_status: "unverified" };
+  const rendered = [];
+  const context = {
+    projects: [{ id: "P", jobId: "J", importedSource: true, name: "Imported" }],
+    projectStates: new Map([["J", job]]), currentJobId: "J", window: {},
+    fetch: async () => ({ ok: true, json: async () => ({ status: "synced" }) }),
+    renderJob: verified => rendered.push(verified),
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf("  const publicationStates ="), source.indexOf("  async function syncImportedProject(")), context);
+  assert.equal(context.window.enrichImportedJob(job).source_sync_status, "unverified");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rendered.length, 1);
+  assert.equal(rendered[0].source_sync_status, "synced");
+});
+
+test("cancelled source publication leaves the workspace revision available for a new request", async () => {
+  const job = { job_id: "J", project_id: "20261129_100", revision_status: "completed", revision_messages: [{ role: "user" }, { role: "assistant" }] };
+  const version = "J:2";
+  const context = {
+    projects: [{ id: "P", jobId: "J", importedSource: true, discardedRevisionVersion: version }],
+    projectStates: new Map([["J", job]]), publishingRevisions: new Map(), failedPublications: new Map(),
+    window: {}, fetch: () => { throw Error("cancelled revision must not reach host publication"); },
+    persist() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf("  async function syncImportedProject("), source.indexOf("  function syncConversation(")), context);
+  assert.equal(await context.window.prepareImportedProject("J"), false);
+});
+
 test("revision response follows its original project after switching, including background completion", async () => {
   const original = { id: "P-A", jobId: "A", name: "Original", manuallyNamed: true };
   const job = { job_id: "A", status: "completed", revision_status: "idle" };
@@ -17,6 +48,7 @@ test("revision response follows its original project after switching, including 
     composer: { disabled: false, value: "change" }, send: {}, chatJob: job,
     projectStates: new Map([["A", job]]), missingJobs: new Set(),
     activeProjectExports: new Map(), pendingRevisionRequests: new Set(), refreshProjectComposer() {},
+    window: { async prepareImportedProject() {} },
     api: () => request, observeJobNotifications: snapshot => observed.push(snapshot),
     exportProject() {}, renderList() {}, persist() {},
     renderJob() { renders++; }, startPolling() { throw Error("must not poll the wrong selected project"); },
@@ -24,7 +56,7 @@ test("revision response follows its original project after switching, including 
     fetch: async () => { polls++; return { ok: true, json: async () => ({ ...job, revision_status: "completed" }) }; },
   };
   vm.createContext(context);
-  vm.runInContext(source.slice(source.indexOf("  function isWorking("), source.indexOf("  const deleteDialog")), context);
+  vm.runInContext(source.slice(source.indexOf("  function syncConversation("), source.indexOf("  const deleteDialog")), context);
   vm.runInContext(source.slice(source.indexOf("  async function sendMessage("), source.indexOf("  send.addEventListener(")), context);
   const pending = context.sendMessage();
   context.selected = "P-B"; context.currentJobId = "B"; context.composer.value = "other draft";
@@ -79,6 +111,19 @@ test("a successful revision saves a game recovered from initial generation failu
     ...completed, status: "failed", revision_status: "completed",
     revision_messages: [{ role: "user" }, { role: "assistant" }],
   });
+  assert.deepEqual(destination.writes, [["file.txt", "project contents"]]);
+});
+
+test("an imported revision is not exported before host publication finishes", async () => {
+  const context = exportContext();
+  const destination = folder("publication");
+  context.localFolders.set("P", destination);
+  const revision = { ...completed, revision_status: "completed", revision_messages: [{ role: "user" }, { role: "assistant" }] };
+  await context.exportProject({ id: "P" }, { ...revision, source_sync_status: "pending" });
+  await context.exportProject({ id: "P" }, { ...revision, source_sync_status: "failed" });
+  await context.exportProject({ id: "P" }, { ...revision, source_sync_status: "unverified" });
+  assert.deepEqual(destination.writes, []);
+  await context.exportProject({ id: "P" }, { ...revision, source_sync_status: "synced" });
   assert.deepEqual(destination.writes, [["file.txt", "project contents"]]);
 });
 

@@ -52,6 +52,15 @@ class ProjectContextIndexTest(unittest.TestCase):
             "TeamIdle.GameTemplate.TowerDefense.WaveSpawnerModule",
         )
 
+    def test_nested_route_fields_are_not_public_router_members(self) -> None:
+        index = build_project_context_index(self.runtime)
+        router = next(item for item in index["types"] if item["name"] == "UiRouterModule")
+        members = {member["name"] for member in router["members"]}
+        self.assertIn("Show", members)
+        self.assertIn("CurrentRoute", members)
+        self.assertNotIn("panel", members)
+        self.assertNotIn("routeId", members)
+
     def test_preserves_requirement_ids_and_original_request(self) -> None:
         index = build_project_context_index(
             self.runtime,

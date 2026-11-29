@@ -4,6 +4,7 @@ import io
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -15,6 +16,7 @@ from game_pipeline.asset_specs import (
     build_image_generation_spec,
 )
 from game_pipeline.scene_visual_assets import with_scene_visual_assets
+from game_pipeline.visual_asset_sizing import size_image_request_for_project
 from mainflow.image_backends import _openai_size, postprocess
 from mainflow.image_generation import ImageAssetPlan, ImageRequest
 
@@ -49,6 +51,32 @@ def _request(asset_id: str, purpose: str, description: str) -> ImageRequest:
 
 
 class ObjectFootprintSpecTest(unittest.TestCase):
+    def test_higher_resolution_keeps_world_sprite_footprint(self) -> None:
+        spec = build_image_generation_spec("플레이어", "플레이어 스프라이트", "player_sprite")
+        request = {
+            "assets": [
+                {
+                    "asset_id": "player_sprite",
+                    "unity_binding_key": "asset_registry:player_sprite",
+                    "generation_spec": spec,
+                }
+            ]
+        }
+        with (
+            patch(
+                "game_pipeline.visual_asset_sizing._observed_sizes",
+                return_value=({"Player": (2.0, 2.0)}, {}, 6.0),
+            ),
+            patch("game_pipeline.visual_asset_sizing._runtime_panel_pixels", return_value=None),
+        ):
+            resized, _ = size_image_request_for_project(request, Path("."))
+        output = resized["assets"][0]["generation_spec"]
+        self.assertGreater(output["width"], spec["width"])
+        self.assertAlmostEqual(
+            output["width"] / output["pixels_per_unit"],
+            spec["width"] / spec["pixels_per_unit"],
+        )
+
     def test_object_sprites_follow_the_scene_object_aspect_ratio(self) -> None:
         for asset_id, (width_units, height_units) in OBJECT_FOOTPRINT_UNITS.items():
             with self.subTest(asset_id=asset_id):

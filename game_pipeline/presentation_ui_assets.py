@@ -14,8 +14,9 @@ HUD_ART: tuple[tuple[str, str, str, str], ...] = (
         "HudArt_",
         "Reusable HUD panel decoration",
         "A reusable nine-slice game UI panel frame with transparent space outside its "
-        "ornamental silhouette. Keep the decorative border narrow and the central "
-        "84 percent of the panel as a quiet opaque dark area for live Unity text. "
+        "ornamental silhouette. Keep every corner ornament entirely within the outer "
+        "25 percent of the square source image, with plain edge strips between corners. "
+        "Keep the central 50 percent as a quiet opaque dark area for live Unity text. "
         "No words, letters, digits, symbols, buttons, or controls. This is decoration "
         "behind separately laid-out text, not a complete HUD screenshot.",
     ),

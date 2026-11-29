@@ -93,7 +93,9 @@ namespace TeamIdle.GameTemplate.Editor
             var environment = CreateRoot("Environment", generatedRoot);
             var entities = CreateRoot("Entities", generatedRoot);
             var ui = CreateRoot("UI", generatedRoot);
-            var controller = ui.gameObject.AddComponent<PrototypeSceneController>();
+            // Keep the required UI root independent of component.name assignments in generated code.
+            var controller = CreateRoot("SceneController", ui)
+                .gameObject.AddComponent<PrototypeSceneController>();
             controller.Configure(config.GameTitle, config.Genre);
 
             var report = new AssemblyReport
@@ -1488,6 +1490,58 @@ namespace TeamIdle.GameTemplate.Editor
             Debug.Log(
                 $"UNITY_PLATFORMER_TRAVERSAL_OK:{platforms.Count}:"
                     + $"{playerCollider.bounds.size.x:F2}x{playerCollider.bounds.size.y:F2}"
+            );
+        }
+
+        internal static void EnsurePlatformerSpawnClearance(Transform generatedRoot)
+        {
+            var player = FindChildByName(generatedRoot, "Player");
+            var playerCollider = player == null ? null : player.GetComponent<BoxCollider2D>();
+            RequireObject(playerCollider, "Player BoxCollider2D");
+            Physics2D.SyncTransforms();
+
+            // Imported sprites can change the effective collider bounds after the plan's
+            // nominal spawn was calculated. Resolve against the assembled scene geometry.
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                var upwardShift = 0f;
+                foreach (var collider in generatedRoot.GetComponentsInChildren<Collider2D>(true))
+                {
+                    if (
+                        collider == playerCollider
+                        || collider.transform.IsChildOf(player.transform)
+                        || (collider.isTrigger && collider.GetComponent<PrototypeHazard>() == null)
+                        || !collider.bounds.Intersects(playerCollider.bounds)
+                    )
+                    {
+                        continue;
+                    }
+
+                    upwardShift = Mathf.Max(
+                        upwardShift,
+                        collider.bounds.max.y - playerCollider.bounds.min.y + 0.1f
+                    );
+                }
+
+                if (upwardShift <= 0f)
+                {
+                    var stage =
+                        generatedRoot.GetComponentInChildren<PrototypePlatformerStageController>(
+                            true
+                        );
+                    if (stage != null)
+                    {
+                        stage.Bind(player);
+                    }
+                    return;
+                }
+
+                player.position += Vector3.up * upwardShift;
+                Physics2D.SyncTransforms();
+            }
+
+            throw new InvalidOperationException(
+                "Platformer spawn could not be cleared after asset binding."
             );
         }
 

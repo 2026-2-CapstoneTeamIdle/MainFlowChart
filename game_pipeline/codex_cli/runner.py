@@ -118,6 +118,15 @@ class CodexCliRunner:
         )
         events = _parse_jsonl(process.stdout)
         if process.returncode != 0:
+            if any(
+                event.get("type") == "error"
+                and "max_output_tokens" in str(event.get("message", ""))
+                for event in events
+            ):
+                raise RuntimeError(
+                    "CODEX_OUTPUT_LIMIT: Codex response exceeded its output token limit; "
+                    "retry with a concise final response"
+                )
             detail = process.stderr.strip() or _last_event_message(events)
             raise RuntimeError(f"CODEX_AGENT_FAILED ({process.returncode}): {detail}")
         if not answer_path.is_file():

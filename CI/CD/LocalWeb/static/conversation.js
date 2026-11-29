@@ -25,11 +25,107 @@
   const activeProjectExports = new Map();
   const pendingRevisionRequests = new Set();
   const missingJobs = new Set();
+  const conversationSyncs = new Map();
+  const conversationVersions = new Map();
+  const publishingRevisions = new Map();
+  const failedPublications = new Map();
+  const publicationStates = new Map();
+  const publicationChecks = new Map();
+  window.enrichImportedJob = job => {
+    const project = projects.find(item => item.jobId === job?.job_id && item.importedSource);
+    if (!project || job.revision_status !== "completed" || !job.project_id) return job;
+    const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
+    const key = `${job.project_id}:${version}`;
+    const cached = publicationStates.get(key);
+    if ((!cached || (!["synced", "cancelled"].includes(cached.status) && Date.now() - cached.checkedAt > 3000)) && !publicationChecks.has(key)) {
+      const check = fetch("http://127.0.0.1:8769/publication-status", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: job.project_id, version }),
+      }).then(async response => {
+        const result = await response.json();
+        if (!response.ok) {
+          result.status = "failed";
+          result.error ||= "호스트 반영 상태 확인 실패";
+        }
+        publicationStates.set(key, { ...result, checkedAt: Date.now() });
+        const latest = projectStates.get(job.job_id);
+        if (!latest || `${latest.job_id}:${latest.revision_messages?.length || 0}` !== version) return;
+        const verified = { ...latest, source_sync_status: result.status, source_sync_error: result.error || null };
+        projectStates.set(job.job_id, verified);
+        if (currentJobId === job.job_id) renderJob(verified);
+        else {
+          observeJobNotifications({ ...verified, conversation_name: project.name });
+          void exportProject(project, verified);
+          renderList();
+        }
+      }).catch(() => {
+        publicationStates.set(key, { status: "unverified", checkedAt: Date.now() });
+      }).finally(() => publicationChecks.delete(key));
+      publicationChecks.set(key, check);
+    }
+    return cached ? { ...job, source_sync_status: cached.status, source_sync_error: cached.error || null } : job;
+  };
+  async function syncImportedProject(project, direction, version = null) {
+    if (!project?.importedSource) return;
+    const job = projectStates.get(project.jobId);
+    if (!job?.project_id) return;
+    const response = await fetch("http://127.0.0.1:8769/sync-project", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project_id: job.project_id, direction, version }),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.error || "원본 프로젝트 동기화에 실패했습니다.");
+    }
+    const result = await response.json();
+    if (result.status !== "synced") throw new Error("원본 프로젝트 연결 정보를 찾지 못했습니다.");
+    return Boolean(result.changed);
+  }
+  async function publishImportedRevision(project, job, retry = false) {
+    if (!project?.importedSource || job?.revision_status !== "completed") return;
+    const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
+    if (project.discardedRevisionVersion === version || job.source_sync_status === "cancelled") return;
+    if (!retry && project.publishedRevisionVersion === version) return;
+    if (!retry && failedPublications.get(project.id) === version) return;
+    if (!publishingRevisions.has(project.id)) {
+      const publication = syncImportedProject(project, "publish", version)
+        .then(() => { failedPublications.delete(project.id); project.publishedRevisionVersion = version; persist(); })
+        .catch(error => { failedPublications.set(project.id, version); throw error; })
+        .finally(() => publishingRevisions.delete(project.id));
+      publishingRevisions.set(project.id, publication);
+    }
+    await publishingRevisions.get(project.id);
+  }
+  window.prepareImportedProject = async jobId => {
+    const project = projects.find(item => item.jobId === jobId);
+    if (!project?.importedSource) return false;
+    const job = projectStates.get(jobId);
+    const version = `${job?.job_id}:${job?.revision_messages?.length || 0}`;
+    if (project.discardedRevisionVersion === version || job?.source_sync_status === "cancelled") return false;
+    await publishImportedRevision(project, job, true);
+    return syncImportedProject(project, "prepare");
+  };
+  function syncConversation(project) {
+    if (!project.jobId || !projectStates.get(project.jobId)?.project_id) return;
+    clearTimeout(conversationSyncs.get(project.id));
+    const jobId = project.jobId;
+    const name = project.name;
+    const draft = { ...project.draft };
+    const version = JSON.stringify({ jobId, name, draft });
+    if (conversationVersions.get(project.id) === version) return;
+    conversationSyncs.set(project.id, setTimeout(() => {
+      conversationSyncs.delete(project.id);
+      void api(`/api/jobs/${jobId}/conversation`, { method: "PUT", body: JSON.stringify({ name, draft }) })
+        .then(async () => { await syncImportedProject(project, "metadata"); conversationVersions.set(project.id, version); })
+        .catch(error => { if (selected === project.id) showToast(`대화 저장 실패: ${error.message}`, true); });
+    }, 400));
+  }
   function isWorking(job) {
     return ["analyzing_features", "running", "cancelling"].includes(job?.status)
       || job?.revision_status === "running" || job?.preview_status === "building";
   }
   function observeProject(project, job) {
+    job = window.enrichImportedJob?.(job) || job;
     if (!project.manuallyNamed && job.suggested_project_name && project.namedForJob !== job.job_id) {
       project.name = job.suggested_project_name;
       project.namedForJob = job.job_id;
@@ -37,6 +133,11 @@
       persist();
     }
     projectStates.set(job.job_id, job);
+    syncConversation(project);
+    if (project.importedSource && job.revision_status === "completed") {
+      void publishImportedRevision(project, job)
+        .catch(error => showToast(`원본 프로젝트 반영 실패: ${error.message}`, true));
+    }
     const notification = { ...job, conversation_name: project.name };
     observeJobNotifications(notification);
     void exportProject(project, job);
@@ -50,7 +151,7 @@
       await Promise.allSettled(projects.filter(project => {
         if (!project.jobId || project.jobId === currentJobId || missingJobs.has(project.jobId)) return false;
         const last = projectStates.get(project.jobId);
-        return !last || isWorking(last) || !["completed", "failed", "cancelled"].includes(last.status);
+        return !last || isWorking(last) || ["pending", "failed", "unverified"].includes(last.source_sync_status) || !["completed", "failed", "cancelled"].includes(last.status);
       }).map(async project => {
         try {
           const response = await fetch(`/api/jobs/${encodeURIComponent(project.jobId)}?detail_features=`);
@@ -75,6 +176,8 @@
   });
   const persist = () => {
     try { localStorage.setItem(key, JSON.stringify(projects)); } catch { showToast("브라우저 저장 공간이 부족해 프로젝트 목록을 저장하지 못했습니다.", true); }
+    const project = projects.find(p => p.id === selected);
+    if (project) syncConversation(project);
   };
   const requestPanel = requestForm.closest("section");
   const logPanel = workflowLog.closest("section");
@@ -137,7 +240,7 @@
   async function exportProject(project, job, retry = false) {
     const handle = localFolders.get(project.id);
     const revisionStatus = job.revision_status || "idle";
-    const validated = revisionStatus === "completed" || (revisionStatus === "idle" && job.status === "completed");
+    const validated = (revisionStatus === "completed" && !["pending", "failed", "unverified"].includes(job.source_sync_status)) || (revisionStatus === "idle" && job.status === "completed");
     if (!handle || !validated || job.preview_status === "building" || pendingRevisionRequests.has(job.job_id)) return;
     let history = exports.get(handle);
     if (!history) { history = new Map(); exports.set(handle, history); }
@@ -155,6 +258,9 @@
         throw new Error("폴더 선택 버튼을 다시 눌러 저장 권한을 허용하세요.");
       }
       status("Unity 프로젝트를 선택한 폴더에 저장하고 있습니다…");
+      await api(`/api/jobs/${job.job_id}/conversation`, {
+        method: "PUT", body: JSON.stringify({ name: project.name, draft: project.draft || {} }),
+      });
       const manifest = await api(`/api/jobs/${job.job_id}/project-files`);
       snapshot = manifest.snapshot;
       if (!snapshot) throw new Error("내보내기용 프로젝트 ID를 받지 못했습니다.");
@@ -186,10 +292,23 @@
   const messages = document.createElement("section");
   messages.className = "conversation-messages";
   messages.setAttribute("aria-live", "polite");
-  logPanel.after(messages);
+  resultSummary.after(messages);
   const composer = document.querySelector("#project-message");
   const send = document.querySelector("#send-project-message");
   let chatJob = null;
+  function resizeComposer() {
+    const style = getComputedStyle(composer);
+    const lineHeight = parseFloat(style.lineHeight);
+    const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const minimum = Math.ceil(lineHeight * 2 + verticalPadding + border);
+    const maximum = Math.ceil(lineHeight * 5 + verticalPadding + border);
+    composer.style.height = `${minimum}px`;
+    composer.style.height = `${Math.min(maximum, Math.max(minimum, composer.scrollHeight + border))}px`;
+  }
+  composer.addEventListener("input", resizeComposer);
+  window.addEventListener("resize", resizeComposer);
+  resizeComposer();
   function refreshProjectComposer(jobId) {
     if (chatJob?.job_id === jobId && currentJobId === jobId) renderChat(chatJob);
   }
@@ -208,13 +327,16 @@
     const saving = activeProjectExports.has(job?.job_id);
     const requesting = pendingRevisionRequests.has(job?.job_id);
     const enabled = ["completed", "failed"].includes(job?.status) && Boolean(job?.project_id) && job.project_available !== false && job.preview_status !== "building"
-      && job.revision_status !== "running" && !saving && !requesting && ["codex_cli", "claude_code"].includes(job.game_builder);
+      && job.revision_status !== "running" && !["pending", "failed", "unverified"].includes(job.source_sync_status) && !saving && !requesting && ["codex_cli", "claude_code"].includes(job.game_builder);
     composer.disabled = !enabled; send.disabled = !enabled;
     updateComposerButton(job);
     composer.placeholder = enabled ? job.status === "failed" ? "생성 오류 수정을 요청하세요. Enter 전송 · Shift+Enter 줄바꿈" : "추가 요청을 입력하세요. Enter 전송 · Shift+Enter 줄바꿈" : "수정할 Unity 프로젝트가 생성되면 추가 요청을 보낼 수 있습니다.";
     document.querySelector("#composer-help").textContent = saving ? "프로젝트를 폴더에 저장하고 있습니다. 저장이 끝나면 추가 요청을 보낼 수 있습니다."
       : requesting ? "수정 요청을 전송하고 있습니다…"
-      : job?.revision_status === "running" ? "에이전트가 프로젝트를 수정하고 있습니다…" : "Enter 전송 · Shift+Enter 줄바꿈";
+      : job?.revision_status === "running" ? "에이전트가 프로젝트를 수정하고 있습니다…"
+      : job?.source_sync_status === "failed" ? "원본 반영 충돌을 해결한 뒤 다시 시도하세요."
+      : job?.source_sync_status === "unverified" ? "Windows 호스트에서 원본 반영 상태를 확인하고 있습니다…"
+      : job?.source_sync_status === "pending" ? "수정 결과를 원본 프로젝트에 반영하고 있습니다…" : "Enter 전송 · Shift+Enter 줄바꿈";
     messages.replaceChildren();
     const turns = job ? workflowLogTurns(job) : null;
     for (const [index, message] of (job?.revision_messages || []).entries()) {
@@ -246,6 +368,61 @@
         actions.append(toggle, copy); section.append(caption, log, actions); messages.append(section);
       }
     }
+    if (["pending", "failed", "unverified", "cancelled"].includes(job?.source_sync_status)) {
+      const notice = document.createElement("article");
+      notice.className = "chat-message chat-message--assistant";
+      const heading = document.createElement("strong"); heading.textContent = "원본 프로젝트 반영";
+      const content = document.createElement("p");
+      content.textContent = job.source_sync_status === "failed"
+        ? `수정한 Unity 프로젝트를 원본 폴더에 반영하지 못했습니다. ${job.source_sync_error || "원본 파일을 확인해 주세요."}`
+        : job.source_sync_status === "cancelled" ? "원본 반영을 취소했습니다. 원본은 변경되지 않았고 작업 공간의 수정본은 보존됩니다. 추가 요청을 계속할 수 있습니다."
+        : job.source_sync_status === "unverified" ? "Windows 호스트에서 원본 반영 완료 여부를 확인하고 있습니다…"
+        : "Unity 검증이 끝났습니다. 수정한 파일을 원본 폴더에 반영하고 있습니다…";
+      notice.append(heading, content);
+      if (job.source_sync_status === "failed") {
+        const retry = document.createElement("button"); retry.type = "button";
+        retry.className = "secondary-button compact-button"; retry.textContent = "원본 반영 다시 시도";
+        retry.addEventListener("click", () => {
+          const project = projects.find(item => item.jobId === job.job_id);
+          if (!project) return;
+          retry.disabled = true;
+          void publishImportedRevision(project, job, true)
+            .then(() => showToast("원본 프로젝트 반영이 완료되었습니다."))
+            .catch(error => showToast(`원본 프로젝트 반영 실패: ${error.message}`, true))
+            .finally(() => { retry.disabled = false; });
+        });
+        notice.append(retry);
+        const cancel = document.createElement("button"); cancel.type = "button";
+        cancel.className = "secondary-button compact-button"; cancel.textContent = "원본 반영 취소";
+        cancel.addEventListener("click", async () => {
+          const project = projects.find(item => item.jobId === job.job_id);
+          if (!project || !job.project_id) return;
+          const version = `${job.job_id}:${job.revision_messages?.length || 0}`;
+          cancel.disabled = true;
+          try {
+            const response = await fetch("http://127.0.0.1:8769/cancel-publication", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ project_id: job.project_id, version }),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "원본 반영을 취소하지 못했습니다.");
+            project.discardedRevisionVersion = version;
+            failedPublications.delete(project.id);
+            publicationStates.set(`${job.project_id}:${version}`, { status: "cancelled", checkedAt: Date.now() });
+            const latest = projectStates.get(job.job_id) || job;
+            const updated = { ...latest, source_sync_status: "cancelled", source_sync_error: null };
+            projectStates.set(job.job_id, updated);
+            persist(); renderJob(updated);
+            showToast("원본 반영을 취소했습니다. 작업 공간의 수정본은 보존됩니다.");
+          } catch (error) {
+            showToast(error.message, true);
+            cancel.disabled = false;
+          }
+        });
+        notice.append(cancel);
+      }
+      messages.append(notice);
+    }
   }
   async function sendMessage() {
     if (composer.disabled || !composer.value.trim() || !chatJob) return;
@@ -257,12 +434,13 @@
     pendingRevisionRequests.add(id);
     composer.disabled = true; send.disabled = true;
     try {
+      await window.prepareImportedProject(id);
       const job = await api(`/api/jobs/${id}/messages`, { method: "POST", body: JSON.stringify({ message }) });
       if (!projects.includes(project) || project.jobId !== id) return;
       observeProject(project, job);
       if (id !== currentJobId) return;
       lastAppliedPollSequence = ++pollRequestSequence;
-      composer.value = ""; renderJob(job); startPolling();
+      composer.value = ""; resizeComposer(); renderJob(job); startPolling();
     } catch (error) { if (id === currentJobId) showToast(error.message, true); }
     finally {
       pendingRevisionRequests.delete(id);
@@ -295,10 +473,26 @@
     delete project.draft.custom_image;
     persist();
   }
+  function projectStatusLabel(project, job) {
+    if (!project.jobId) return "입력 대기";
+    if (!job) return "상태 확인 중";
+    const revision = job.revision_status;
+    if (revision === "running") return "수정 중";
+    if (job.source_sync_status === "pending") return "원본 반영 중";
+    if (job.source_sync_status === "unverified") return "원본 확인 중";
+    if (job.source_sync_status === "failed") return "원본 반영 실패";
+    if (revision === "completed") return "수정 완료";
+    if (revision === "failed") return "수정 실패";
+    if (job.status === "awaiting_confirmation") return "검토 필요";
+    if (job.status === "analyzing_features") return "Feature 분석 중";
+    if (job.status === "running") return "게임 생성 중";
+    if (job.status === "cancelling") return "중단 중";
+    return { completed: "완료", failed: "실패", cancelled: "중단됨" }[job.status] || "상태 확인 중";
+  }
   function renderList() {
     // Polling must not replace the input while the user is typing a project name.
     if (renameInput?.isConnected) return;
-    const signature = JSON.stringify([selected, submitting, projects.map(p => [p.id, p.name, isWorking(projectStates.get(p.jobId))])]);
+    const signature = JSON.stringify([selected, submitting, projects.map(p => [p.id, p.name, projectStatusLabel(p, projectStates.get(p.jobId))])]);
     if (signature === listSignature) return;
     listSignature = signature;
     list.replaceChildren();
@@ -308,11 +502,15 @@
       button.textContent = project.name;
       button.setAttribute("aria-current", project.id === selected ? "page" : "false");
       button.addEventListener("click", () => select(project.id));
+      const info = document.createElement("div"); info.className = "project-row__info";
+      const status = document.createElement("span"); status.className = "project-row__status";
+      status.textContent = projectStatusLabel(project, projectStates.get(project.jobId));
+      info.append(button, status);
       const row = document.createElement("div"); row.className = "project-row";
       row.classList.toggle("selected", project.id === selected);
       const working = isWorking(projectStates.get(project.jobId));
       row.classList.toggle("project-row--working", working);
-      row.setAttribute("aria-label", `${project.name}${working ? " · 개발 중" : ""}`);
+      row.setAttribute("aria-label", `${project.name} · ${status.textContent}`);
       if (working) {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.classList.add("project-progress-border");
@@ -341,6 +539,7 @@
           if (save && input.value.trim()) {
             project.name = input.value.trim(); project.manuallyNamed = true;
             persist();
+            syncConversation(project);
             if (selected === project.id) title.textContent = project.name;
           }
           renderList();
@@ -361,7 +560,7 @@
         document.querySelector("#delete-project-name").textContent = project.name;
         deleteDialog.showModal();
       });
-      row.prepend(button, rename, remove); list.append(row);
+      row.prepend(info, rename, remove); list.append(row);
     }
   }
   function select(id, scrollToBottom = true) {
@@ -392,12 +591,15 @@
       : "기본 저장 위치를 사용합니다.";
     updateAgentHarnessSettings({ restore: project.draft || {} }); updateCustomImageState();
     featurePanel.classList.add("is-hidden");
+    resultSummary.hidden = true;
+    featureSearch.value = "";
+    featureOriginFilter.value = "all";
     logPanel.hidden = !currentJobId;
     workflowLog.textContent = "프로젝트 실행 정보를 불러오는 중입니다...";
     phaseBadge.textContent = currentJobId ? "불러오는 중" : "입력 대기";
     setRunButtons(Boolean(currentJobId));
     stopButton.classList.add("is-hidden");
-    openUnityButton.classList.add("is-hidden"); previewButton.classList.add("is-hidden");
+    openUnityButton.classList.add("is-hidden"); openProjectFolderButton.classList.add("is-hidden"); previewButton.classList.add("is-hidden");
     document.querySelector("#project-tools").hidden = true;
     document.querySelector("#composer-workflow-bar").hidden = true;
     renderList();
@@ -413,6 +615,38 @@
     requestPanel.scrollIntoView({ block: "start", behavior: "smooth" });
   }
   document.querySelector("#new-conversation").addEventListener("click", create);
+  const importButton = document.querySelector("#import-conversation");
+  importButton.addEventListener("click", async () => {
+    importButton.disabled = true;
+    try {
+      const response = await fetch("http://127.0.0.1:8769/choose-project-folder", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      const selection = await response.json();
+      if (!response.ok) throw new Error(selection.error || "프로젝트 폴더를 불러오지 못했습니다.");
+      if (selection.status === "cancelled") return;
+      const imported = await api(`/api/projects/import?project_id=${encodeURIComponent(selection.project_id)}`, { method: "POST", body: "{}" });
+      const existing = projects.find(p => p.jobId === imported.job.job_id);
+      const project = existing || { id: crypto.randomUUID(), name: imported.name, draft: imported.draft, jobId: imported.job.job_id, manuallyNamed: true, importedSource: Boolean(selection.imported_copy) };
+      if (existing) {
+        existing.importedSource = Boolean(selection.imported_copy);
+        delete existing.publishedRevisionVersion;
+      }
+      if (selection.cancelled_revision_version) {
+        project.discardedRevisionVersion = selection.cancelled_revision_version;
+      }
+      if (project.importedSource && imported.job.revision_status === "completed" && !selection.pending_publish && !selection.cancelled_revision_version) {
+        project.publishedRevisionVersion = `${imported.job.job_id}:${imported.job.revision_messages?.length || 0}`;
+      }
+      if (!existing) projects.push(project);
+      projectStates.set(imported.job.job_id, imported.job);
+      select(project.id);
+      persist();
+      showToast("Unity 프로젝트를 불러왔습니다.");
+    } catch (error) {
+      showToast(error instanceof TypeError ? "Windows 폴더 선택 연결을 시작하려면 tools\\start_local_web.ps1을 실행하세요." : error.message, true);
+    } finally { importButton.disabled = false; }
+  });
   requestForm.addEventListener("change", saveDraft);
   window.addEventListener("mainflow:job", event => {
     const project = projects.find(p => p.id === selected);
@@ -439,6 +673,7 @@
   window.addEventListener("mainflow:submitting", event => {
     submitting = event.detail;
     document.querySelector("#new-conversation").disabled = submitting;
+    importButton.disabled = submitting;
     for (const button of list.querySelectorAll("button")) button.disabled = submitting;
   });
   if (projects.length) select(projects[projects.length - 1].id); else create();

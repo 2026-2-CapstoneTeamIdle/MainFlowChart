@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from game_pipeline.dynamic_feature_checklist import (
     CHECKLIST_BATCH_COUNT,
@@ -18,11 +21,16 @@ from game_pipeline.dynamic_feature_checklist import (
     checklist_matches_approved_features,
     UnityChecklistTestGenerator,
     _validate_test_method_source,
+    _runtime_api_context,
+    _validate_known_component_calls,
+    _validate_project_member_access,
+    _validate_unity_object_lookups,
     load_generated_checklist,
     persist_generated_checklist,
     persist_generated_feature_test,
 )
 from game_pipeline.feature_checklist_validation import FeatureChecklistWorkflow
+from game_pipeline.project_context_index import build_project_context_index
 from mainflow.contracts import LogicAnalysis
 
 
@@ -87,6 +95,136 @@ def _logic_analysis_with_thirty_items() -> LogicAnalysis:
 
 
 class DynamicFeatureChecklistTest(unittest.TestCase):
+    def test_unity_assertions_use_nunit_in_generated_fixture(self) -> None:
+        method = _validate_test_method_source(
+            "UnityEngine.Assertions.Assert.LessOrEqual(1, 2); yield return null;",
+            "DFC008_06",
+        )
+        self.assertIn("NUnit.Framework.Assert.LessOrEqual(1, 2)", method)
+        self.assertNotIn("UnityEngine.Assertions.Assert", method)
+
+    def test_compile_feedback_exposes_exact_missing_method_signature(self) -> None:
+        checklist = SimpleNamespace(
+            feature_name="Restart",
+            feature_description="Reset collected gems",
+            criteria=(),
+        )
+        contract = _runtime_api_context(
+            Path("unity_template"),
+            checklist,
+            feedback=(
+                "error CS7036: required formal parameter 'amount' of "
+                "ItemCollectionSystemModule.TrySpend(string, int)"
+            ),
+        )
+        signatures = contract["project_types"]["ItemCollectionSystemModule"]["api"]
+        self.assertIn("public bool TrySpend(string itemId, int amount)", signatures)
+        with self.assertRaisesRegex(ValueError, "requires 2 arguments"):
+            _validate_known_component_calls(
+                'var items = new UnityEngine.GameObject("Items").AddComponent<'
+                "TeamIdle.GameTemplate.Common.ItemCollectionSystemModule>(); "
+                'items.TrySpend("gem");',
+                contract,
+            )
+
+        router_contract = _runtime_api_context(
+            Path("unity_template"),
+            checklist,
+            feedback="'UiRouterModule' does not contain a definition for 'panel'",
+        )
+        router_api = router_contract["project_types"]["UiRouterModule"]["api"]
+        self.assertTrue(any("Show(string routeId)" in item for item in router_api))
+        self.assertFalse(any(" panel" in item for item in router_api))
+
+        index = build_project_context_index(Path("unity_template/Assets"))
+        source = (
+            "var router = UnityEngine.Object.FindObjectOfType<"
+            "TeamIdle.GameTemplate.Common.UiRouterModule>(); "
+            "Assert.IsNotNull(router.panel);"
+        )
+        with self.assertRaisesRegex(ValueError, "UiRouterModule.panel is not a public member"):
+            _validate_project_member_access(source, index)
+
+    def test_plain_context_cannot_be_looked_up_as_a_unity_object(self) -> None:
+        index = build_project_context_index(Path("unity_template/Assets"))
+        with self.assertRaisesRegex(
+            ValueError,
+            "FindObjectOfType<GeneratedFeatureBindingContext> requires UnityEngine.Object",
+        ):
+            _validate_unity_object_lookups(
+                "var context = UnityEngine.Object.FindObjectOfType<"
+                "TeamIdle.GameTemplate.Core.GeneratedFeatureBindingContext>();",
+                index,
+            )
+        _validate_unity_object_lookups(
+            "var binder = UnityEngine.Object.FindObjectOfType<"
+            "TeamIdle.GameTemplate.Core.GeneratedFeatureBinder>();",
+            index,
+        )
+
+    def test_component_interface_lookup_is_allowed_but_add_is_rejected(self) -> None:
+        index = {"types": [{"name": "IHealth", "kind": "interface", "bases": []}]}
+        _validate_unity_object_lookups("var health = player.GetComponent<IHealth>();", index)
+        _validate_unity_object_lookups("player.TryGetComponent<IHealth>(out var health);", index)
+        with self.assertRaisesRegex(ValueError, "AddComponent<IHealth>"):
+            _validate_unity_object_lookups("player.AddComponent<IHealth>();", index)
+
+    def test_generic_parameter_commas_do_not_inflate_required_arity(self) -> None:
+        contract = {
+            "project_types": {
+                "Inventory": {"api": ["public bool TrySpend(Dictionary<string, float> prices)"]}
+            }
+        }
+        source = "var inventory = player.AddComponent<Inventory>(); "
+        _validate_known_component_calls(source + "inventory.TrySpend(prices);", contract)
+        with self.assertRaisesRegex(ValueError, "requires 1 arguments"):
+            _validate_known_component_calls(source + "inventory.TrySpend();", contract)
+
+    def test_configured_fifty_checks_generate_and_reload(self) -> None:
+        class CriterionClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def generate_json(self, prompt, _schema):
+                payload = json.loads(prompt.split("INPUT=", 1)[1])
+                feature_id = payload["target_feature"]["feature_id"]
+                batch = payload["batch"]["index"]
+                self.calls += 1
+                return {
+                    "criteria": [
+                        {
+                            "feature_ids": [feature_id],
+                            "title": f"{feature_id} batch {batch} rule {index}",
+                            "category": "runtime",
+                            "setup": f"Setup {batch}-{index}",
+                            "action": f"Action {batch}-{index}",
+                            "expected": f"Expected {batch}-{index}",
+                            "evidence": f"Evidence {batch}-{index}",
+                        }
+                        for index in range(10)
+                    ]
+                }
+
+        client = CriterionClient()
+        logic = _logic_analysis()
+        with patch.dict(os.environ, {"MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE": "50"}):
+            checklist = DynamicFeatureChecklistGenerator(client, "test").generate(
+                project_id="configured-50",
+                logic_analysis=logic,
+                source_root=Path("missing"),
+            )
+            self.assertEqual(client.calls, 10)
+            self.assertEqual(
+                [len(item.criteria) for item in checklist.feature_checklists], [50, 50]
+            )
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                persist_generated_checklist(checklist, workspace_root=root)
+                restored = load_generated_checklist(root)
+                self.assertTrue(
+                    checklist_matches_approved_features(restored, logic, "configured-50")
+                )
+
     def test_unity_method_accepts_equivalent_enumerator_and_attribute_layout(self) -> None:
         source = (
             "[Timeout(1000)]\n"
@@ -121,6 +259,20 @@ class DynamicFeatureChecklistTest(unittest.TestCase):
         self.assertIn("Assert.That(true)", source)
         with self.assertRaisesRegex(ValueError, "requires an executable assertion"):
             _validate_test_method_source("yield return null;", "DFC001_01")
+
+    def test_test_body_cannot_leave_global_time_paused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "restore Time.timeScale"):
+            _validate_test_method_source(
+                "Time.timeScale = 0f; Assert.That(Time.timeScale, Is.Zero); yield return null;",
+                "DFC001_01",
+            )
+        source = _validate_test_method_source(
+            "var previous = Time.timeScale; try { Time.timeScale = 0f; "
+            "Assert.That(Time.timeScale, Is.Zero); yield return null; } "
+            "finally { Time.timeScale = previous; }",
+            "DFC001_01",
+        )
+        self.assertIn("finally { Time.timeScale = previous; }", source)
 
     def test_partial_and_stale_checklists_regenerate_only_affected_feature(self) -> None:
         class CriterionClient:

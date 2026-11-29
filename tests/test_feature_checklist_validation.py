@@ -20,6 +20,175 @@ from game_pipeline.feature_checklist_validation import (
 
 
 class FeatureChecklistValidationTest(unittest.TestCase):
+    def test_compile_repair_targets_failed_test_and_preserves_source(self) -> None:
+        generated: list[tuple[str, str]] = []
+
+        class TestGenerator:
+            def generate(self, *, checklist, project_root, feedback):
+                generated.append((checklist.feature_id, feedback))
+                return (
+                    "public class Fixture\n{\n"
+                    + ("    broken source\n" if not feedback else "    repaired source\n")
+                    + "}\n"
+                )
+
+        class CompileOutcome:
+            def __init__(self, passed: bool) -> None:
+                self.status = "passed" if passed else "failed"
+                self.issues = (
+                    []
+                    if passed
+                    else [
+                        {
+                            "severity": "error",
+                            "message": "GeneratedFeatureChecklist_DFC001.cs(3,12): error CS1003",
+                        }
+                    ]
+                )
+                self.unity_log = "Unity compilation finished"
+
+        features = [
+            {
+                "feature_id": f"feature-{index:02d}",
+                "name": f"Feature {index}",
+                "description": "Move",
+            }
+            for index in (1, 2)
+        ]
+        checklists = tuple(
+            FeatureChecklist(
+                checklist_version="1.2.0",
+                checklist_id=f"checklist-{index}",
+                project_id="test-project",
+                feature_id=feature["feature_id"],
+                feature_name=feature["name"],
+                feature_description=feature["description"],
+                feature_origin="user",
+                model_role="test",
+                criteria=tuple(
+                    ChecklistCriterion(
+                        criterion_id=f"DFC{index:03d}_{criterion:02d}",
+                        feature_ids=(feature["feature_id"],),
+                        title="Rule",
+                        category="runtime",
+                        setup="Setup",
+                        action="Action",
+                        expected="Expected",
+                        evidence="Evidence",
+                    )
+                    for criterion in range(1, 11)
+                ),
+                source_fingerprint=_feature_source_fingerprint(feature),
+            )
+            for index, feature in enumerate(features, start=1)
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            workspace = Path(temporary_directory) / "workspace"
+            project = workspace / "game" / "unity_project"
+            project.mkdir(parents=True)
+            persist_generated_checklist(
+                ProjectFeatureChecklist("1.2.0", "test-project", "test", checklists),
+                workspace_root=workspace,
+            )
+            workflow = FeatureChecklistWorkflow(
+                unity_editor="Unity.exe",
+                timeout_seconds=30,
+                test_generator_factory=TestGenerator,
+            )
+            outcomes = iter((CompileOutcome(False), CompileOutcome(True)))
+            with patch.dict("os.environ", {"MAINFLOW_DYNAMIC_TEST_GENERATION_ATTEMPTS": "2"}):
+                workflow._generate_dynamic_tests(
+                    project_id="test-project",
+                    logic_analysis={"features": features},  # type: ignore[arg-type]
+                    project_root=project,
+                    workspace_root=workspace,
+                    source_root=workspace,
+                    compile_validation=lambda _root: next(outcomes),
+                )
+            self.assertEqual(
+                [feature_id for feature_id, _ in generated],
+                ["feature-01", "feature-02", "feature-01"],
+            )
+            self.assertIn("3:     broken source", generated[-1][1])
+            attempt = workspace / "validation/dynamic_test_generation/compile_attempt_1"
+            self.assertIn(
+                "broken source",
+                (attempt / "GeneratedFeatureChecklist_DFC001.cs").read_text(encoding="utf-8"),
+            )
+            self.assertTrue((attempt / "diagnostics.json").is_file())
+
+    def test_terminal_compile_failure_keeps_diagnostic_source(self) -> None:
+        class TestGenerator:
+            def generate(self, *, checklist, project_root, feedback):
+                return "public class Fixture\n{\n    broken source\n}\n"
+
+        class CompileOutcome:
+            status = "failed"
+            issues = [
+                {
+                    "severity": "error",
+                    "message": "GeneratedFeatureChecklist_DFC001.cs(3,12): error CS1003",
+                }
+            ]
+            unity_log = "Unity compilation failed"
+
+        feature = {"feature_id": "feature-01", "name": "Feature 1", "description": "Move"}
+        checklist = FeatureChecklist(
+            checklist_version="1.2.0",
+            checklist_id="checklist-1",
+            project_id="test-project",
+            feature_id="feature-01",
+            feature_name="Feature 1",
+            feature_description="Move",
+            feature_origin="user",
+            model_role="test",
+            criteria=tuple(
+                ChecklistCriterion(
+                    criterion_id=f"DFC001_{index:02d}",
+                    feature_ids=("feature-01",),
+                    title="Rule",
+                    category="runtime",
+                    setup="Setup",
+                    action="Action",
+                    expected="Expected",
+                    evidence="Evidence",
+                )
+                for index in range(1, 11)
+            ),
+            source_fingerprint=_feature_source_fingerprint(feature),
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            workspace = Path(temporary_directory) / "workspace"
+            project = workspace / "game" / "unity_project"
+            project.mkdir(parents=True)
+            persist_generated_checklist(
+                ProjectFeatureChecklist("1.2.0", "test-project", "test", (checklist,)),
+                workspace_root=workspace,
+            )
+            workflow = FeatureChecklistWorkflow(
+                unity_editor="Unity.exe",
+                timeout_seconds=30,
+                test_generator_factory=TestGenerator,
+            )
+            with (
+                patch.dict("os.environ", {"MAINFLOW_DYNAMIC_TEST_GENERATION_ATTEMPTS": "2"}),
+                self.assertRaisesRegex(RuntimeError, "saved sources:.*compile_attempt_2"),
+            ):
+                workflow._generate_dynamic_tests(
+                    project_id="test-project",
+                    logic_analysis={"features": [feature]},  # type: ignore[arg-type]
+                    project_root=project,
+                    workspace_root=workspace,
+                    source_root=workspace,
+                    compile_validation=lambda _root: CompileOutcome(),
+                )
+            self.assertTrue(
+                (
+                    workspace
+                    / "validation/dynamic_test_generation/compile_attempt_2/GeneratedFeatureChecklist_DFC001.cs"
+                ).is_file()
+            )
+
     def test_rejected_unity_test_response_is_saved_for_diagnosis(self) -> None:
         feedbacks: list[str] = []
 
@@ -168,6 +337,47 @@ class FeatureChecklistValidationTest(unittest.TestCase):
             )
             results = FeatureChecklistWorkflow._parse_nunit(report, checklist)
         self.assertEqual([item.failure_kind for item in results], ["test_source", "test_source"])
+
+    def test_shared_one_time_setup_failure_is_one_infrastructure_issue(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            report = Path(temporary_directory) / "results.xml"
+            report.write_text(
+                '<test-run><test-case fullname="Tests.FC02_Movement" result="Failed">'
+                "<failure><message>OneTimeSetUp: Expected greater than 0.0f; But was 0.0f</message>"
+                "<stack-trace>Unity Test Runner</stack-trace></failure></test-case>"
+                '<test-case fullname="Tests.FC05_Jump" result="Failed">'
+                "<failure><message>OneTimeSetUp: Expected greater than 0.0f; But was 0.0f</message>"
+                "<stack-trace>Unity Test Runner</stack-trace></failure></test-case></test-run>",
+                encoding="utf-8",
+            )
+            results = FeatureChecklistWorkflow._parse_nunit(report)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].failure_kind, "infrastructure")
+        self.assertIn("2 checklist cases", results[0].message)
+
+    def test_nunit_report_and_log_are_saved_before_temporary_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            evidence_root = root / "evidence"
+
+            def run_unity(command, **_kwargs):
+                Path(command[command.index("-testResults") + 1]).write_text(
+                    '<test-run><test-case fullname="Tests.FC05_Jump" result="Passed" /></test-run>',
+                    encoding="utf-8",
+                )
+                Path(command[command.index("-logFile") + 1]).write_text(
+                    "Unity log with setup details", encoding="utf-8"
+                )
+                return type("Completed", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+            workflow = FeatureChecklistWorkflow(unity_editor="Unity.exe", timeout_seconds=30)
+            with patch("game_pipeline.feature_checklist_validation.subprocess.run", run_unity):
+                results, _ = workflow._run_tests(root, evidence_root=evidence_root, attempt_index=2)
+            self.assertEqual(results[0].status, "passed")
+            self.assertTrue((evidence_root / "attempt_2.xml").is_file())
+            self.assertIn(
+                "setup details", (evidence_root / "attempt_2.log").read_text(encoding="utf-8")
+            )
 
     def test_only_invalid_feature_test_is_regenerated(self) -> None:
         criteria = [

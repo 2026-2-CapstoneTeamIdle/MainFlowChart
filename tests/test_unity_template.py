@@ -231,6 +231,8 @@ class UnityTemplateTest(unittest.TestCase):
         self.assertIn("PlatformerRoutePosition", assembler)
         self.assertIn("PlatformerLandingWidth", assembler)
         self.assertIn("ResolvePlatformerSpawn", assembler)
+        self.assertIn("EnsurePlatformerSpawnClearance", assembler)
+        self.assertIn("PrefabSceneAssembler.EnsurePlatformerSpawnClearance", builder)
         self.assertIn("ResolvePlatformerGoal", assembler)
         self.assertIn("requiredCollectibleScore += rewardAmount", assembler)
         self.assertIn("StageGoal overlaps collectible", assembler)

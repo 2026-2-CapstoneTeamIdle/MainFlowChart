@@ -268,6 +268,7 @@ class GenerationRequest(BaseModel):
     )
     agent_reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     agent_fast_mode: bool = False
+    feature_checklist_count: Literal[10, 20, 30, 40, 50] = 10
     image_style: str
     mood_style: str
     genre: str
@@ -325,6 +326,11 @@ class ProjectRevisionRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
 
 
+class ProjectConversationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    draft: dict[str, Any] = Field(default_factory=dict)
+
+
 @dataclass
 class WorkflowJob:
     job_id: str
@@ -335,6 +341,7 @@ class WorkflowJob:
     agent_model: str | None = None
     agent_reasoning_effort: str | None = None
     agent_fast_mode: bool = False
+    feature_checklist_count: int = 10
     output_directory: str | None = None
     revision_status: str = "idle"
     active_revision_id: str | None = None
@@ -400,6 +407,16 @@ class WorkflowJob:
                 del self.logs[:dropped]
             with (self.job_root / "workflow.log").open("a", encoding="utf-8") as file:
                 file.write(line + "\n")
+            if self.project_id and PROJECT_ID_PATTERN.fullmatch(self.project_id):
+                project = WORKSPACE_ROOT / self.project_id / "game" / "unity_project"
+                if (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+                    history = project / ".mainflow" / "workflow.log"
+                    history.parent.mkdir(parents=True, exist_ok=True)
+                    if history.is_file():
+                        with history.open("a", encoding="utf-8") as file:
+                            file.write(line + "\n")
+                    else:
+                        shutil.copyfile(self.job_root / "workflow.log", history)
             self.persist_state()
 
     def persist_state(self) -> None:
@@ -413,6 +430,7 @@ class WorkflowJob:
                     "agent_model",
                     "agent_reasoning_effort",
                     "agent_fast_mode",
+                    "feature_checklist_count",
                     "output_directory",
                     "status",
                     "stage",
@@ -433,6 +451,44 @@ class WorkflowJob:
             }
             payload["elapsed_seconds"] = self.processing_seconds()
             _atomic_write_json(self.job_root / "job_state.json", payload)
+            if self.project_id and PROJECT_ID_PATTERN.fullmatch(self.project_id):
+                project = WORKSPACE_ROOT / self.project_id / "game" / "unity_project"
+                if (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+                    metadata_file = project / ".mainflow" / "conversation.json"
+                    history = metadata_file.parent / "workflow.log"
+                    if not history.is_file() and (self.job_root / "workflow.log").is_file():
+                        history.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(self.job_root / "workflow.log", history)
+                    try:
+                        previous = json.loads(metadata_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        previous = {}
+                    try:
+                        original_request = json.loads(self.request_file.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        original_request = {}
+                    custom_image = original_request.get("custom_image_path")
+                    if isinstance(custom_image, str):
+                        source = Path(custom_image).resolve()
+                        if source.is_file() and source.is_relative_to(self.job_root.resolve()):
+                            attachment = metadata_file.parent / "attachments" / source.name
+                            attachment.parent.mkdir(parents=True, exist_ok=True)
+                            if not attachment.is_file():
+                                shutil.copyfile(source, attachment)
+                            original_request["custom_image_path"] = (
+                                f".mainflow/attachments/{source.name}"
+                            )
+                    _atomic_write_json(
+                        metadata_file,
+                        {
+                            **previous,
+                            "schema_version": 1,
+                            "job_id": self.job_id,
+                            "request": original_request,
+                            "state": payload,
+                            "feature_revision_feedback": self.feature_revision_feedback,
+                        },
+                    )
 
     def _update_progress(self, line: str) -> None:
         milestones = (
@@ -520,6 +576,15 @@ class WorkflowJob:
             else:
                 projected = int(elapsed / max(self.progress_percent / 100, 0.05))
                 estimated_total = max(1200, elapsed + 60, projected)
+            source_sync_status = "none"
+            source_sync_error = None
+            if self.project_id and self.revision_status == "completed":
+                imported_marker = (
+                    LOCAL_WEB_STATE_ROOT / "imported_sources" / f"{self.project_id}.json"
+                )
+                if imported_marker.is_file():
+                    # The shared workspace cannot attest that host publication finished.
+                    source_sync_status = "unverified"
             return {
                 "job_id": self.job_id,
                 "suggested_project_name": self.suggested_project_name,
@@ -531,12 +596,15 @@ class WorkflowJob:
                 ).is_file(),
                 "output_directory": self.output_directory,
                 "revision_status": self.revision_status,
+                "source_sync_status": source_sync_status,
+                "source_sync_error": source_sync_error,
                 "revision_messages": list(self.revision_messages),
                 "mode": self.mode,
                 "game_builder": self.game_builder,
                 "agent_model": self.agent_model,
                 "agent_reasoning_effort": self.agent_reasoning_effort,
                 "agent_fast_mode": self.agent_fast_mode,
+                "feature_checklist_count": self.feature_checklist_count,
                 "status": self.status,
                 "stage": self.stage,
                 "features": list(self.features),
@@ -744,6 +812,7 @@ class WorkflowJobManager:
             agent_model=request.agent_model,
             agent_reasoning_effort=request.agent_reasoning_effort,
             agent_fast_mode=request.agent_fast_mode,
+            feature_checklist_count=request.feature_checklist_count,
             output_directory=request.output_directory,
         )
         with self.lock:
@@ -758,6 +827,101 @@ class WorkflowJobManager:
             )
         self._start_preview(job)
         return job
+
+    def update_conversation(self, job_id: str, update: ProjectConversationUpdate) -> None:
+        job = self.get(job_id)
+        with job.lock:
+            if not job.project_id:
+                return
+            project = WORKSPACE_ROOT / job.project_id / "game" / "unity_project"
+            if not (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+                return
+            metadata_file = project / ".mainflow" / "conversation.json"
+            try:
+                metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                metadata = {}
+            metadata["name"] = update.name.strip()
+            metadata["draft"] = {
+                key: value for key, value in update.draft.items() if key != "custom_image"
+            }
+            _atomic_write_json(metadata_file, metadata)
+
+    def import_project(self, project_id: str) -> dict[str, Any]:
+        if not PROJECT_ID_PATTERN.fullmatch(project_id):
+            raise ValueError("잘못된 프로젝트 ID입니다.")
+        project = WORKSPACE_ROOT / project_id / "game" / "unity_project"
+        if not (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+            raise FileNotFoundError("Unity 프로젝트를 찾지 못했습니다.")
+        metadata_file = project / ".mainflow" / "conversation.json"
+        try:
+            metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metadata = {}
+        existing_id = metadata.get("job_id")
+        if isinstance(existing_id, str) and re.fullmatch(r"[a-f0-9]{32}", existing_id):
+            try:
+                existing = self.get(existing_id)
+                if existing.project_id == project_id:
+                    return {
+                        "job": existing.snapshot(),
+                        "name": metadata.get("name") or project_id,
+                        "draft": metadata.get("draft") or metadata.get("request") or {},
+                    }
+            except KeyError:
+                pass
+        # Recover older generated projects whose metadata predates project import.
+        for state_file in JOB_ROOT.glob("*/job_state.json"):
+            try:
+                state = json.loads(state_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if state.get("project_id") == project_id:
+                existing = self.get(state_file.parent.name)
+                existing.persist_state()
+                return {
+                    "job": existing.snapshot(),
+                    "name": metadata.get("name") or existing.suggested_project_name or project_id,
+                    "draft": metadata.get("draft")
+                    or metadata.get("request")
+                    or json.loads(existing.request_file.read_text(encoding="utf-8")),
+                }
+        job_id = uuid.uuid4().hex
+        root = JOB_ROOT / job_id
+        root.mkdir(parents=True)
+        request_file = root / "request.json"
+        _atomic_write_json(request_file, metadata.get("request") or {})
+        saved = metadata.get("state") or {}
+        job = WorkflowJob(job_id, saved.get("mode", "generate"), request_file, root)
+        job.project_id = project_id
+        job.game_builder = saved.get("game_builder", "codex_cli")
+        job.status = (
+            saved.get("status") if saved.get("status") in {"completed", "failed"} else "completed"
+        )
+        job.stage = saved.get("stage") or "imported_project"
+        job.error = saved.get("error")
+        job.revision_messages = saved.get("revision_messages") or []
+        job.features = saved.get("features") or []
+        job.feature_revision = saved.get("feature_revision") or 0
+        job.feature_revision_feedback = metadata.get("feature_revision_feedback") or []
+        history = project / ".mainflow" / "workflow.log"
+        if history.is_file():
+            lines = history.read_text(encoding="utf-8", errors="replace").splitlines()
+            job.logs = lines[-MAX_LOG_LINES:]
+            job.log_offset = max(0, len(lines) - len(job.logs))
+            shutil.copyfile(history, root / "workflow.log")
+        preview = WORKSPACE_ROOT / project_id / "game" / "webgl" / "index.html"
+        if preview.is_file():
+            job.preview_status = "ready"
+            job.preview_url = f"/preview/{project_id}/"
+        with self.lock:
+            self.jobs[job_id] = job
+        job.append_log("[WEB] 기존 Unity 프로젝트를 불러왔습니다.")
+        return {
+            "job": job.snapshot(),
+            "name": metadata.get("name") or project_id,
+            "draft": metadata.get("draft") or metadata.get("request") or {},
+        }
 
     def get(self, job_id: str) -> WorkflowJob:
         with self.lock:
@@ -783,6 +947,7 @@ class WorkflowJobManager:
                 "agent_model",
                 "agent_reasoning_effort",
                 "agent_fast_mode",
+                "feature_checklist_count",
                 "output_directory",
                 "status",
                 "stage",
@@ -802,6 +967,14 @@ class WorkflowJobManager:
             ):
                 if name in saved:
                     setattr(job, name, saved[name])
+            feedback_file = root / "feature_revision_feedback.json"
+            if feedback_file.is_file():
+                try:
+                    job.feature_revision_feedback = json.loads(
+                        feedback_file.read_text(encoding="utf-8")
+                    ).get("feedback", [])
+                except (OSError, ValueError):
+                    pass
             log_file = root / "workflow.log"
             if log_file.is_file():
                 all_logs = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1019,7 +1192,7 @@ class WorkflowJobManager:
         if _docker_localweb_enabled():
             host_project = _docker_host_project_path(project_root)
             return {
-                "status": "launcher_required",
+                "status": "host_bridge_required",
                 "project_root": str(host_project),
             }
         opened = open_unity_project(project_root)
@@ -1028,14 +1201,19 @@ class WorkflowJobManager:
         self.get(job_id).append_log(f"[WEB] Unity Editor로 프로젝트를 엽니다: {opened}")
         return {"status": "opened", "project_root": str(opened)}
 
-    def unity_editor_launcher(self, job_id: str) -> tuple[str, str]:
-        """Return a Windows launcher for a project generated by Docker LocalWeb."""
-
+    def open_project_folder(self, job_id: str) -> dict[str, str]:
         project_root = self._unity_project_root(job_id)
-        host_project = _docker_host_project_path(project_root)
-        version = _unity_project_version(project_root)
-        filename = f"MainFlow-Open-Unity-{self.get(job_id).project_id}.cmd"
-        return filename, _windows_unity_launcher(host_project, version)
+        if _docker_localweb_enabled():
+            return {
+                "status": "host_bridge_required",
+                "project_root": str(_docker_host_project_path(project_root)),
+            }
+        if os.name != "nt":
+            raise RuntimeError(
+                "파일 위치 열기는 Windows 호스트 또는 Docker LocalWeb에서 지원합니다."
+            )
+        os.startfile(project_root)  # type: ignore[attr-defined]
+        return {"status": "opened", "project_root": str(project_root)}
 
     def _unity_project_root(self, job_id: str) -> Path:
         job = self.get(job_id)
@@ -1073,6 +1251,13 @@ class WorkflowJobManager:
                 )
             if job.revision_status == "running":
                 raise ValueError("이전 추가 요청을 처리하고 있습니다.")
+            if (
+                job.project_id
+                and (
+                    LOCAL_WEB_STATE_ROOT / "imported_sources" / f"{job.project_id}.publish.json"
+                ).is_file()
+            ):
+                raise ValueError("이전 수정 결과를 원본 프로젝트에 반영한 뒤 다시 요청해 주세요.")
             root = self._unity_project_root(job_id)
             job.revision_status = "running"
             revision_id = uuid.uuid4().hex
@@ -1105,7 +1290,12 @@ class WorkflowJobManager:
         else:
             root = self._unity_project_root(job_id)
         relative = PurePosixPath(path)
-        if not relative.parts or relative.parts[0] not in {"Assets", "Packages", "ProjectSettings"}:
+        if not relative.parts or relative.parts[0] not in {
+            "Assets",
+            "Packages",
+            "ProjectSettings",
+            ".mainflow",
+        }:
             raise ValueError("내보낼 수 없는 프로젝트 파일입니다.")
         if relative.is_absolute() or ".." in relative.parts or "\\" in path:
             raise ValueError("잘못된 파일 경로입니다.")
@@ -1137,7 +1327,9 @@ class WorkflowJobManager:
             snapshot_root.mkdir(parents=True)
             files = []
             try:
-                for directory in ("Assets", "Packages", "ProjectSettings"):
+                for directory in ("Assets", "Packages", "ProjectSettings", ".mainflow"):
+                    if not (root / directory).is_dir():
+                        continue
                     for file in (root / directory).rglob("*"):
                         if not file.is_file() or not file.resolve().is_relative_to(root):
                             continue
@@ -1239,7 +1431,25 @@ class WorkflowJobManager:
                     return
                 job.revision_status = "completed"
                 job.revision_messages.append({"role": "assistant", "content": response["summary"]})
-                job.append_log("[CHAT] 추가 요청 수정이 완료되었습니다. Preview는 다시 빌드하세요.")
+                job.append_log(
+                    "[CHAT] 추가 요청의 Unity 검증이 완료되었습니다. 원본 프로젝트에 반영합니다."
+                )
+                if job.project_id:
+                    imported_marker = (
+                        LOCAL_WEB_STATE_ROOT / "imported_sources" / f"{job.project_id}.json"
+                    )
+                    if imported_marker.is_file():
+                        try:
+                            _atomic_write_json(
+                                imported_marker.with_name(f"{job.project_id}.publish.json"),
+                                {"version": f"{job.job_id}:{len(job.revision_messages)}"},
+                            )
+                        except OSError as error:
+                            job.revision_status = "failed"
+                            job.revision_messages.append(
+                                {"role": "assistant", "content": f"원본 반영 예약 실패: {error}"}
+                            )
+                            job.append_log(f"[CHAT][ERROR] 원본 반영 예약 실패: {error}")
         except Exception as error:
             with job.lock:
                 if not self._revision_is_active(job, revision_id):
@@ -1343,6 +1553,9 @@ class WorkflowJobManager:
         environment = self.settings.process_environment()
         environment["MAINFLOW_APPROVED_LOGIC_ANALYSIS"] = str(approved_logic_path)
         environment["MAINFLOW_EARLY_FEATURE_CHECKLISTS"] = "1"
+        environment["MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE"] = str(
+            job.feature_checklist_count
+        )
         environment["MAINFLOW_FEATURE_CHECKLIST_PROJECT_REPORT"] = str(
             job.job_root / "checklist_project_id.txt"
         )
@@ -1997,45 +2210,6 @@ def _unescape_mountinfo(value: str) -> str:
         .replace(r"\011", "\t")
         .replace(r"\012", "\n")
         .replace(r"\134", "\\")
-    )
-
-
-def _unity_project_version(project_root: Path) -> str:
-    version_file = project_root / "ProjectSettings" / "ProjectVersion.txt"
-    for line in version_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("m_EditorVersion:"):
-            version = line.split(":", 1)[1].strip()
-            if re.fullmatch(r"[0-9A-Za-z.f]+", version):
-                return version
-    raise ValueError("Unity 프로젝트 버전을 확인할 수 없습니다.")
-
-
-def _windows_unity_launcher(project_root: PureWindowsPath, version: str) -> str:
-    project = str(project_root).replace("%", "%%")
-    unity = PureWindowsPath("C:/Program Files/Unity/Hub/Editor") / version / "Editor" / "Unity.exe"
-    return "\r\n".join(
-        [
-            "@echo off",
-            "setlocal",
-            f'set "MAINFLOW_PROJECT={project}"',
-            f'set "MAINFLOW_UNITY={unity}"',
-            'if not exist "%MAINFLOW_PROJECT%\\ProjectSettings\\ProjectVersion.txt" (',
-            "  echo Unity project was not found:",
-            "  echo %MAINFLOW_PROJECT%",
-            "  pause",
-            "  exit /b 1",
-            ")",
-            'if not exist "%MAINFLOW_UNITY%" (',
-            f"  echo Unity {version} is not installed at:",
-            "  echo %MAINFLOW_UNITY%",
-            "  echo Install the matching Editor in Unity Hub and run this file again.",
-            "  pause",
-            "  exit /b 1",
-            ")",
-            'start "" "%MAINFLOW_UNITY%" -projectPath "%MAINFLOW_PROJECT%" -buildTarget win64',
-            "endlocal",
-            "",
-        ]
     )
 
 

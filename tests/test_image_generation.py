@@ -112,6 +112,9 @@ class AssetPlanTest(unittest.TestCase):
         ):
             self.assertIn(expected, prompt)
         self.assertIn(TRANSPARENT_PROMPT, prompt)
+        width, height = plan_assets(request)[0].size
+        self.assertIn(f"{width}x{height} pixel canvas", prompt)
+        self.assertIn("transparent padding instead of stretching", prompt)
         self.assertIn("not based on any existing", prompt)
 
     def test_every_style_mood_and_viewpoint_builds_a_prompt(self) -> None:

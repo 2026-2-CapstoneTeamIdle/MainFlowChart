@@ -392,7 +392,7 @@ def _parse_types(content: str, relative_path: str) -> list[tuple[dict[str, Any],
         body_end = _matching_brace(content, body_start)
         if body_end is None:
             continue
-        body = content[body_start + 1 : body_end]
+        body = _without_nested_type_bodies(content[body_start + 1 : body_end])
         name = match.group("name")
         bases = [part.strip() for part in (match.group("bases") or "").split(",") if part.strip()]
         methods = [_method(match) for match in _METHOD_PATTERN.finditer(body)]
@@ -436,6 +436,21 @@ def _parse_types(content: str, relative_path: str) -> list[tuple[dict[str, Any],
             )
         )
     return result
+
+
+def _without_nested_type_bodies(body: str) -> str:
+    """Keep an outer type's API from inheriting members of its nested types."""
+
+    characters = list(body)
+    for nested in _TYPE_PATTERN.finditer(body):
+        opening = nested.end() - 1
+        closing = _matching_brace(body, opening)
+        if closing is None:
+            continue
+        for index in range(nested.start(), closing + 1):
+            if characters[index] != "\n":
+                characters[index] = " "
+    return "".join(characters)
 
 
 def _method(match: re.Match[str]) -> dict[str, Any]:

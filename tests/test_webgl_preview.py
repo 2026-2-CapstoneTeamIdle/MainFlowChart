@@ -161,6 +161,12 @@ def test_webgl_preview_syncs_project_local_template(tmp_path: Path):
     assert "WasmCodeOptimization.BuildTimes" in builder_source
     assert "BuildOptions.Development" in builder_source
     assert '"UI/Default Font"' in builder_source
+    assert "TemplateProjectBuilder.ScenePath" not in builder_source
+    assert "TemplateProjectBuilder.BuildForBatch()" not in builder_source
+    assert 'FindAssets("t:Scene"' in builder_source
+    assert builder_source.index("var enabled = EditorBuildSettings") < builder_source.index(
+        "WEBGL_PREVIEW_CACHE:using_bootstrap_fallback"
+    )
     assert "LOADER_FILENAME" in template.read_text(encoding="utf-8")
 
 

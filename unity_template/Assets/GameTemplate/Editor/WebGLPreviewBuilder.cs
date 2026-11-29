@@ -13,6 +13,7 @@ namespace TeamIdle.GameTemplate.Editor
     public static class WebGLPreviewBuilder
     {
         private const string OutputArgument = "-webGLPreviewOutput";
+        private const string GeneratedScenePath = "Assets/Scenes/Bootstrap.unity";
         private const string PreviewTemplate = "PROJECT:TeamIdlePreview";
         private const string PreviewShaderResourceFolder =
             "Assets/GameTemplate/Generated/WebGLPreview/Resources/PreviewShaders";
@@ -97,32 +98,76 @@ namespace TeamIdle.GameTemplate.Editor
 
         private static void PrepareProjectForPreview()
         {
-            if (!File.Exists(TemplateProjectBuilder.ScenePath))
+            var templateBuilder = AppDomain
+                .CurrentDomain.GetAssemblies()
+                .Select(assembly =>
+                    assembly.GetType("TeamIdle.GameTemplate.Editor.TemplateProjectBuilder")
+                )
+                .FirstOrDefault(type => type != null);
+            if (templateBuilder != null)
             {
-                TemplateProjectBuilder.BuildForBatch();
-                Debug.Log("WEBGL_PREVIEW_CACHE:bootstrap_rebuilt");
+                if (File.Exists(GeneratedScenePath))
+                {
+                    SelectScene(GeneratedScenePath);
+                    Debug.Log("WEBGL_PREVIEW_CACHE:scene_and_Library_Bee_reused");
+                    return;
+                }
+                var build = templateBuilder.GetMethod("BuildForBatch");
+                if (build != null)
+                {
+                    build.Invoke(null, null);
+                    if (File.Exists(GeneratedScenePath))
+                    {
+                        SelectScene(GeneratedScenePath);
+                        Debug.Log("WEBGL_PREVIEW_CACHE:bootstrap_rebuilt");
+                        return;
+                    }
+                }
+            }
+
+            var enabled = EditorBuildSettings
+                .scenes.Where(scene => scene.enabled && File.Exists(scene.path))
+                .Select(scene => scene.path)
+                .ToArray();
+            if (enabled.Length > 0)
+            {
+                Debug.Log("WEBGL_PREVIEW_CACHE:using_enabled_scenes");
                 return;
             }
 
+            if (File.Exists(GeneratedScenePath))
+            {
+                SelectScene(GeneratedScenePath);
+                Debug.Log("WEBGL_PREVIEW_CACHE:using_bootstrap_fallback");
+                return;
+            }
+
+            var firstScene = AssetDatabase
+                .FindAssets("t:Scene", new[] { "Assets" })
+                .Select(AssetDatabase.GUIDToAssetPath)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (string.IsNullOrEmpty(firstScene))
+            {
+                throw new InvalidOperationException(
+                    "No Unity scene is available for WebGL Preview."
+                );
+            }
+            SelectScene(firstScene);
+            Debug.Log("WEBGL_PREVIEW_CACHE:using_first_scene");
+        }
+
+        private static void SelectScene(string path)
+        {
             try
             {
-                // Preview is a publication step, not another generation pass. Rebuilding an
-                // already generated scene can replace agent-authored content and invalidate its
-                // serialized profile. Keep the project's scene and Library/Bee cache intact.
-                EditorSceneManager.OpenScene(
-                    TemplateProjectBuilder.ScenePath,
-                    OpenSceneMode.Single
-                );
-                EditorBuildSettings.scenes = new[]
-                {
-                    new EditorBuildSettingsScene(TemplateProjectBuilder.ScenePath, true),
-                };
-                Debug.Log("WEBGL_PREVIEW_CACHE:scene_and_Library_Bee_reused");
+                EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(path, true) };
             }
             catch (Exception error)
             {
                 throw new InvalidOperationException(
-                    $"Generated preview scene could not be opened: {error.Message}",
+                    $"Preview scene could not be opened: {error.Message}",
                     error
                 );
             }
