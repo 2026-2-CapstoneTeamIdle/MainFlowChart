@@ -62,6 +62,39 @@ const codexAuthLink = document.querySelector("#codex-auth-link");
 const codexDeviceDetails = document.querySelector("#codex-device-details");
 const codexDeviceCode = document.querySelector("#codex-device-code");
 const codexAuthOutput = document.querySelector("#codex-auth-output");
+const claudeAuthPanel = document.querySelector("#claude-auth-panel");
+const claudeAuthState = document.querySelector("#claude-auth-state");
+const claudeAuthMessage = document.querySelector("#claude-auth-message");
+const claudeLoginButton = document.querySelector("#claude-login-button");
+const claudeLogoutButton = document.querySelector("#claude-logout-button");
+const claudeAuthLink = document.querySelector("#claude-auth-link");
+const claudeAuthDetails = document.querySelector("#claude-auth-details");
+const claudeAuthOutput = document.querySelector("#claude-auth-output");
+const claudeCodeRow = document.querySelector("#claude-code-row");
+const claudeAuthCode = document.querySelector("#claude-auth-code");
+const claudeCodeButton = document.querySelector("#claude-code-button");
+const geminiAuthPanel = document.querySelector("#gemini-auth-panel");
+const geminiAuthState = document.querySelector("#gemini-auth-state");
+const geminiAuthMessage = document.querySelector("#gemini-auth-message");
+const geminiLoginButton = document.querySelector("#gemini-login-button");
+const geminiLogoutButton = document.querySelector("#gemini-logout-button");
+const geminiAuthLink = document.querySelector("#gemini-auth-link");
+const geminiAuthDetails = document.querySelector("#gemini-auth-details");
+const geminiAuthOutput = document.querySelector("#gemini-auth-output");
+const geminiCodeRow = document.querySelector("#gemini-code-row");
+const geminiAuthCode = document.querySelector("#gemini-auth-code");
+const geminiCodeButton = document.querySelector("#gemini-code-button");
+const unityAuthPanel = document.querySelector("#unity-auth-panel");
+const unityAuthState = document.querySelector("#unity-auth-state");
+const unityAuthMessage = document.querySelector("#unity-auth-message");
+const unityLoginButton = document.querySelector("#unity-login-button");
+const unityLogoutButton = document.querySelector("#unity-logout-button");
+const unityAuthLink = document.querySelector("#unity-auth-link");
+const unityAuthDetails = document.querySelector("#unity-auth-details");
+const unityAuthOutput = document.querySelector("#unity-auth-output");
+const unityEntitlementButton = document.querySelector("#unity-entitlement-button");
+const unityPersonalButton = document.querySelector("#unity-personal-button");
+const unityPersonalEula = document.querySelector("#unity-personal-eula");
 
 const providerLabels = { codex_cli: "Codex CLI", local: "LocalAI", openai: "OpenAI API", gemini: "Gemini API", vastai: "Vast.ai", placeholder: "Placeholder", procedural: "Procedural", elevenlabs: "ElevenLabs API" };
 const notificationSettingKey = "mainflow.completionNotifications";
@@ -107,7 +140,13 @@ let notifiedMilestones = loadNotificationHistory();
 const observedNotificationStates = new Map();
 let toastTimer = null;
 let codexAuthPollTimer = null;
+let claudeAuthPollTimer = null;
+let geminiAuthPollTimer = null;
+let unityAuthPollTimer = null;
 let codexAuthenticated = false;
+let claudeAuthenticated = false;
+let geminiAuthenticated = false;
+let unityLicenseActive = false;
 let expandedFeatureIds = new Set();
 let openedCriteriaByFeature = new Map();
 let checklistScrollByFeature = new Map();
@@ -551,6 +590,203 @@ async function logoutCodex() {
   }
 }
 
+const externalAuthViews = {
+  claude: {
+    state: claudeAuthState, message: claudeAuthMessage, login: claudeLoginButton,
+    logout: claudeLogoutButton, link: claudeAuthLink, details: claudeAuthDetails,
+    output: claudeAuthOutput, codeRow: claudeCodeRow, code: claudeAuthCode,
+  },
+  gemini: {
+    state: geminiAuthState, message: geminiAuthMessage, login: geminiLoginButton,
+    logout: geminiLogoutButton, link: geminiAuthLink, details: geminiAuthDetails,
+    output: geminiAuthOutput, codeRow: geminiCodeRow, code: geminiAuthCode,
+  },
+};
+
+function renderExternalAuth(provider, payload) {
+  const view = externalAuthViews[provider];
+  const labels = {
+    authenticated: "로그인 완료", pending: "로그인 대기", signed_out: "로그인 필요",
+    failed: "로그인 실패", unavailable: "CLI 없음",
+  };
+  const authenticated = Boolean(payload.authenticated);
+  if (provider === "claude") claudeAuthenticated = authenticated;
+  else geminiAuthenticated = authenticated;
+  view.state.textContent = labels[payload.phase] || "확인 필요";
+  view.state.className = `phase-badge${authenticated ? " phase-badge--ready" : (["failed", "unavailable"].includes(payload.phase) ? " phase-badge--error" : "")}`;
+  view.message.textContent = payload.version ? `${payload.message} · ${payload.version}` : payload.message;
+  const pending = payload.phase === "pending";
+  view.login.disabled = !payload.installed || pending || authenticated;
+  view.login.textContent = authenticated
+    ? "로그인 완료"
+    : (pending ? "로그인 완료 대기 중…" : (provider === "gemini" ? "Google로 로그인" : "브라우저로 로그인"));
+  view.logout.hidden = !authenticated;
+  view.logout.disabled = !authenticated;
+  view.link.classList.toggle("is-hidden", !payload.auth_url);
+  if (payload.auth_url) view.link.href = payload.auth_url;
+  else view.link.removeAttribute("href");
+  view.details.hidden = !pending;
+  view.output.textContent = payload.output || "CLI가 로그인 주소를 준비하고 있습니다.";
+  view.codeRow.hidden = !pending || !payload.needs_code;
+  if (!pending) {
+    if (provider === "claude") window.clearInterval(claudeAuthPollTimer);
+    else window.clearInterval(geminiAuthPollTimer);
+  }
+}
+
+async function refreshExternalAuth(provider) {
+  const view = externalAuthViews[provider];
+  try {
+    renderExternalAuth(provider, await api(`/api/${provider}/auth`));
+  } catch (error) {
+    if (provider === "claude") claudeAuthenticated = false;
+    else geminiAuthenticated = false;
+    view.state.textContent = "확인 실패";
+    view.state.className = "phase-badge phase-badge--error";
+    view.message.textContent = error.message;
+    view.login.disabled = true;
+  }
+}
+
+function startExternalAuthPolling(provider) {
+  const timer = window.setInterval(() => refreshExternalAuth(provider), 1500);
+  if (provider === "claude") {
+    window.clearInterval(claudeAuthPollTimer);
+    claudeAuthPollTimer = timer;
+  } else {
+    window.clearInterval(geminiAuthPollTimer);
+    geminiAuthPollTimer = timer;
+  }
+  refreshExternalAuth(provider);
+}
+
+async function startExternalLogin(provider) {
+  const view = externalAuthViews[provider];
+  view.login.disabled = true;
+  try {
+    renderExternalAuth(provider, await api(`/api/${provider}/auth/login`, { method: "POST", body: "{}" }));
+    startExternalAuthPolling(provider);
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshExternalAuth(provider);
+  }
+}
+
+async function submitExternalAuthCode(provider) {
+  const view = externalAuthViews[provider];
+  const code = view.code.value.trim();
+  if (!code) {
+    showToast("인증 코드를 입력하세요.", true);
+    return;
+  }
+  view.code.value = "";
+  try {
+    renderExternalAuth(provider, await api(`/api/${provider}/auth/code`, {
+      method: "POST", body: JSON.stringify({ code }),
+    }));
+    startExternalAuthPolling(provider);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
+async function logoutExternal(provider) {
+  if (!window.confirm(`Docker에 저장된 ${provider === "claude" ? "Claude Code" : "Gemini"} 로그인 정보를 삭제할까요?`)) return;
+  const view = externalAuthViews[provider];
+  view.logout.disabled = true;
+  try {
+    renderExternalAuth(provider, await api(`/api/${provider}/auth/logout`, { method: "POST", body: "{}" }));
+    showToast(`${provider === "claude" ? "Claude Code" : "Gemini"}에서 로그아웃했습니다.`);
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshExternalAuth(provider);
+  }
+}
+
+function renderUnityAuth(payload) {
+  unityLicenseActive = Boolean(payload.license_active);
+  const labels = {
+    licensed: "활성화 완료", activation_required: "활성화 필요", pending: "로그인 대기",
+    signed_out: "로그인 필요", failed: "확인 실패", unavailable: "CLI 없음",
+  };
+  unityAuthState.textContent = labels[payload.phase] || "확인 필요";
+  unityAuthState.className = `phase-badge${payload.license_active ? " phase-badge--ready" : (["failed", "unavailable"].includes(payload.phase) ? " phase-badge--error" : "")}`;
+  const licenseLabel = payload.license_type ? ` · ${payload.license_type}` : "";
+  unityAuthMessage.textContent = `${payload.message}${licenseLabel}${payload.version ? ` · ${payload.version}` : ""}`;
+  const pending = payload.phase === "pending";
+  unityLoginButton.disabled = !payload.installed || pending || payload.authenticated;
+  unityLoginButton.textContent = payload.authenticated ? "Unity 로그인 완료" : (pending ? "로그인 완료 대기 중…" : "Unity 로그인");
+  unityLogoutButton.hidden = !payload.authenticated;
+  unityLogoutButton.disabled = !payload.authenticated || pending;
+  unityEntitlementButton.disabled = !payload.authenticated || payload.license_active || pending;
+  unityPersonalButton.disabled = !payload.authenticated || payload.license_active || pending || !unityPersonalEula.checked;
+  unityAuthLink.classList.toggle("is-hidden", !payload.auth_url);
+  if (payload.auth_url) unityAuthLink.href = payload.auth_url;
+  else unityAuthLink.removeAttribute("href");
+  unityAuthDetails.hidden = !pending;
+  unityAuthOutput.textContent = payload.output || "Unity CLI가 로그인 주소를 준비하고 있습니다.";
+  if (!pending) window.clearInterval(unityAuthPollTimer);
+}
+
+async function refreshUnityAuth() {
+  try {
+    renderUnityAuth(await api("/api/unity/auth"));
+  } catch (error) {
+    unityLicenseActive = false;
+    unityAuthState.textContent = "확인 실패";
+    unityAuthState.className = "phase-badge phase-badge--error";
+    unityAuthMessage.textContent = error.message;
+    unityLoginButton.disabled = true;
+  }
+}
+
+function startUnityAuthPolling() {
+  window.clearInterval(unityAuthPollTimer);
+  unityAuthPollTimer = window.setInterval(refreshUnityAuth, 1500);
+  refreshUnityAuth();
+}
+
+async function startUnityLogin() {
+  unityLoginButton.disabled = true;
+  try {
+    renderUnityAuth(await api("/api/unity/auth/login", { method: "POST", body: "{}" }));
+    startUnityAuthPolling();
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshUnityAuth();
+  }
+}
+
+async function activateUnityLicense(mode) {
+  if (mode === "personal" && !unityPersonalEula.checked) {
+    showToast("Unity Personal 약관과 자격 조건에 동의해야 합니다.", true);
+    return;
+  }
+  unityEntitlementButton.disabled = true;
+  unityPersonalButton.disabled = true;
+  try {
+    renderUnityAuth(await api("/api/unity/license/activate", {
+      method: "POST", body: JSON.stringify({ mode, accept_eula: mode === "personal" && unityPersonalEula.checked }),
+    }));
+    showToast("Unity 라이선스를 활성화했습니다.");
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshUnityAuth();
+  }
+}
+
+async function logoutUnity() {
+  if (!window.confirm("Unity 계정에서 로그아웃할까요? 활성화된 라이선스 석은 자동 반환되지 않습니다.")) return;
+  unityLogoutButton.disabled = true;
+  try {
+    renderUnityAuth(await api("/api/unity/auth/logout", { method: "POST", body: "{}" }));
+    showToast("Unity 계정에서 로그아웃했습니다.");
+  } catch (error) {
+    showToast(error.message, true);
+    await refreshUnityAuth();
+  }
+}
+
 function renderCatalog(payload) {
   modelGrid.replaceChildren();
   payload.roles.forEach((role) => {
@@ -654,6 +890,18 @@ async function startJob(mode) {
     window.dispatchEvent(new Event("mainflow:settings"));
     codexAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     showToast("Codex CLI를 선택하려면 먼저 Docker 내부 Codex에 로그인하세요.", true);
+    return;
+  }
+  if (form.get("game_builder") === "claude_code" && !claudeAuthenticated) {
+    window.dispatchEvent(new Event("mainflow:settings"));
+    claudeAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+    showToast("Claude Code를 선택하려면 먼저 Docker 내부 Claude Code에 로그인하세요.", true);
+    return;
+  }
+  if (!unityLicenseActive) {
+    window.dispatchEvent(new Event("mainflow:settings"));
+    unityAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+    showToast("게임 생성 전에 Docker 내부 Unity Editor 라이선스를 활성화하세요.", true);
     return;
   }
   setRunButtons(true);
@@ -1453,7 +1701,12 @@ async function initialize() {
     statusText.textContent = "로컬 서버 상태를 확인할 수 없습니다.";
     showToast(error.message, true);
   }
-  await refreshCodexAuth();
+  await Promise.all([
+    refreshCodexAuth(),
+    refreshExternalAuth("claude"),
+    refreshExternalAuth("gemini"),
+    refreshUnityAuth(),
+  ]);
 }
 
 imageStyle.addEventListener("change", updateCustomImageState);
@@ -1471,6 +1724,17 @@ modelSettingsToggle.addEventListener("click", () => {
 copyLogButton.addEventListener("click", copyWorkflowLog);
 codexLoginButton.addEventListener("click", startCodexDeviceLogin);
 codexLogoutButton.addEventListener("click", logoutCodex);
+claudeLoginButton.addEventListener("click", () => startExternalLogin("claude"));
+claudeLogoutButton.addEventListener("click", () => logoutExternal("claude"));
+claudeCodeButton.addEventListener("click", () => submitExternalAuthCode("claude"));
+geminiLoginButton.addEventListener("click", () => startExternalLogin("gemini"));
+geminiLogoutButton.addEventListener("click", () => logoutExternal("gemini"));
+geminiCodeButton.addEventListener("click", () => submitExternalAuthCode("gemini"));
+unityLoginButton.addEventListener("click", startUnityLogin);
+unityLogoutButton.addEventListener("click", logoutUnity);
+unityEntitlementButton.addEventListener("click", () => activateUnityLicense("entitlement"));
+unityPersonalButton.addEventListener("click", () => activateUnityLicense("personal"));
+unityPersonalEula.addEventListener("change", refreshUnityAuth);
 workflowLog.addEventListener("keydown", (event) => {
   const selection = window.getSelection()?.toString() || "";
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && !selection) {

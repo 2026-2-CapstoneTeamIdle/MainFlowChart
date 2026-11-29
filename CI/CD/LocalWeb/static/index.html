@@ -40,39 +40,91 @@
         </div>
       </header>
 
-      <section id="codex-auth-panel" class="panel codex-auth-panel" aria-labelledby="codex-auth-heading">
+      <section id="codex-auth-panel" class="panel codex-auth-panel" aria-labelledby="agent-auth-heading">
         <div class="panel-heading">
           <div>
-            <p class="section-label">CODEX IN DOCKER</p>
-            <h2 id="codex-auth-heading">Codex 연결</h2>
+            <p class="section-label">AGENT SESSIONS IN DOCKER</p>
+            <h2 id="agent-auth-heading">AI CLI 로그인</h2>
           </div>
-          <span id="codex-auth-state" class="phase-badge">확인 중</span>
         </div>
-        <p id="codex-auth-message" class="section-help">
-          Docker 내부 Codex CLI 로그인 상태를 확인하고 있습니다.
+        <p class="section-help">
+          각 CLI의 공식 브라우저 로그인을 시작합니다. 인증 캐시는 서비스별 Docker Volume로
+          분리되며 토큰 내용은 웹 API나 작업 로그에 포함되지 않습니다.
         </p>
-        <div class="action-row">
-          <button id="codex-login-button" class="primary-button" type="button" disabled>
-            Device Code로 로그인
-          </button>
-          <button id="codex-logout-button" class="danger-button" type="button" hidden>
-            Codex 로그아웃
-          </button>
-          <a
-            id="codex-auth-link"
-            class="link-button is-hidden"
-            target="_blank"
-            rel="noopener noreferrer"
-          >로그인 페이지 열기</a>
-        </div>
-        <div id="codex-device-details" class="codex-device-details" hidden>
-          <p>표시된 페이지에서 다음 일회용 코드를 입력하세요.</p>
-          <code id="codex-device-code" class="device-code">코드 대기 중</code>
-          <pre id="codex-auth-output" class="codex-auth-output" aria-live="polite"></pre>
+        <div class="auth-grid">
+          <article class="auth-card">
+            <div class="auth-card__heading"><h3>Codex CLI</h3><span id="codex-auth-state" class="phase-badge">확인 중</span></div>
+            <p id="codex-auth-message" class="section-help">Codex 로그인 상태를 확인하고 있습니다.</p>
+            <div class="action-row">
+              <button id="codex-login-button" class="primary-button" type="button" disabled>Device Code로 로그인</button>
+              <button id="codex-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+              <a id="codex-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+            </div>
+            <div id="codex-device-details" class="auth-details" hidden>
+              <p>표시된 페이지에서 일회용 코드를 입력하세요.</p>
+              <code id="codex-device-code" class="device-code">코드 대기 중</code>
+              <pre id="codex-auth-output" class="auth-output" aria-live="polite"></pre>
+            </div>
+          </article>
+
+          <article id="claude-auth-panel" class="auth-card">
+            <div class="auth-card__heading"><h3>Claude Code</h3><span id="claude-auth-state" class="phase-badge">확인 중</span></div>
+            <p id="claude-auth-message" class="section-help">Claude Code 로그인 상태를 확인하고 있습니다.</p>
+            <div class="action-row">
+              <button id="claude-login-button" class="primary-button" type="button" disabled>브라우저로 로그인</button>
+              <button id="claude-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+              <a id="claude-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+            </div>
+            <div id="claude-auth-details" class="auth-details" hidden>
+              <pre id="claude-auth-output" class="auth-output" aria-live="polite"></pre>
+              <div id="claude-code-row" class="auth-code-row" hidden>
+                <input id="claude-auth-code" type="password" autocomplete="one-time-code" placeholder="필요한 경우 인증 코드 입력" />
+                <button id="claude-code-button" class="secondary-button" type="button">코드 전송</button>
+              </div>
+            </div>
+          </article>
+
+          <article id="gemini-auth-panel" class="auth-card">
+            <div class="auth-card__heading"><h3>Gemini CLI</h3><span id="gemini-auth-state" class="phase-badge">확인 중</span></div>
+            <p id="gemini-auth-message" class="section-help">Gemini Google 로그인 상태를 확인하고 있습니다.</p>
+            <div class="action-row">
+              <button id="gemini-login-button" class="primary-button" type="button" disabled>Google로 로그인</button>
+              <button id="gemini-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+              <a id="gemini-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+            </div>
+            <div id="gemini-auth-details" class="auth-details" hidden>
+              <pre id="gemini-auth-output" class="auth-output" aria-live="polite"></pre>
+              <div id="gemini-code-row" class="auth-code-row" hidden>
+                <input id="gemini-auth-code" type="password" autocomplete="one-time-code" placeholder="Google에서 받은 인증 코드" />
+                <button id="gemini-code-button" class="secondary-button" type="button">코드 전송</button>
+              </div>
+            </div>
+          </article>
         </div>
         <p class="security-note">
-          로그인 캐시는 Git이나 이미지가 아닌 Docker의 <code>codex-auth</code> 전용 볼륨에만
-          저장됩니다. Device Code와 인증 출력은 서버 메모리에만 유지됩니다.
+          로그인 캐시는 <code>codex-auth</code>, <code>claude-auth</code>, <code>gemini-auth</code>
+          전용 볼륨에만 저장됩니다. 제공자 간 인증 정보를 공유하지 않습니다.
+        </p>
+      </section>
+
+      <section id="unity-auth-panel" class="panel unity-auth-panel" aria-labelledby="unity-auth-heading">
+        <div class="panel-heading">
+          <div><p class="section-label">UNITY BEFORE GENERATION</p><h2 id="unity-auth-heading">Unity Editor 라이선스 준비</h2></div>
+          <span id="unity-auth-state" class="phase-badge">확인 중</span>
+        </div>
+        <p id="unity-auth-message" class="section-help">Docker 내부 Unity 계정과 라이선스를 확인하고 있습니다.</p>
+        <div class="action-row">
+          <button id="unity-login-button" class="primary-button" type="button" disabled>Unity 로그인</button>
+          <button id="unity-entitlement-button" class="secondary-button" type="button" disabled>구독/조직 라이선스 활성화</button>
+          <button id="unity-personal-button" class="secondary-button" type="button" disabled>Personal 활성화</button>
+          <button id="unity-logout-button" class="danger-button" type="button" hidden>Unity 로그아웃</button>
+          <a id="unity-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">Unity 로그인 페이지 열기</a>
+        </div>
+        <label class="license-consent"><input id="unity-personal-eula" type="checkbox" /> <span>Unity Personal 약관과 자격 조건을 확인했으며 활성화에 동의합니다.</span></label>
+        <div id="unity-auth-details" class="auth-details" hidden><pre id="unity-auth-output" class="auth-output" aria-live="polite"></pre></div>
+        <p class="security-note">
+          라이선스는 Docker의 <code>unity-license</code> 볼륨에 저장됩니다. 로그아웃은 Unity
+          계정 세션만 종료하며, 활성화된 석을 반환하는 작업은 별도입니다.
         </p>
       </section>
 

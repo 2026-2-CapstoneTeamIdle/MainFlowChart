@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+MODULE_PATH = REPOSITORY_ROOT / "CI" / "CD" / "LocalWeb" / "external_auth.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("mainflow_local_web_external_auth", MODULE_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+external_auth = _load_module()
+
+
+class ClaudeAuthManagerTests(unittest.TestCase):
+    def test_json_status_reports_authenticated_without_exposing_account(self) -> None:
+        version = subprocess.CompletedProcess(["claude", "--version"], 0, "2.1.0\n", "")
+        status = subprocess.CompletedProcess(
+            ["claude", "auth", "status"],
+            0,
+            '{"loggedIn":true,"email":"private@example.com"}\n',
+            "",
+        )
+        manager = external_auth.ClaudeAuthManager("claude")
+
+        with patch.object(external_auth, "_run", side_effect=[version, status]):
+            snapshot = manager.snapshot()
+
+        self.assertTrue(snapshot["authenticated"])
+        self.assertNotIn("private@example.com", json.dumps(snapshot))
+
+    def test_claude_environment_removes_ambient_credentials(self) -> None:
+        with patch.dict(
+            external_auth.os.environ,
+            {"ANTHROPIC_API_KEY": "secret", "CLAUDE_CODE_OAUTH_TOKEN": "token"},
+        ):
+            environment = external_auth._claude_environment()
+
+        self.assertNotIn("ANTHROPIC_API_KEY", environment)
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", environment)
+
+
+class GeminiAuthManagerTests(unittest.TestCase):
+    def test_oauth_cache_is_reported_without_reading_its_contents(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / "oauth_creds.json").write_text('{"access_token":"secret"}', encoding="utf-8")
+            version = subprocess.CompletedProcess(["gemini", "--version"], 0, "0.55.1\n", "")
+            manager = external_auth.GeminiAuthManager("gemini", config)
+
+            with patch.object(external_auth, "_run", return_value=version):
+                snapshot = manager.snapshot()
+
+        self.assertTrue(snapshot["authenticated"])
+        self.assertNotIn("secret", json.dumps(snapshot))
+
+    def test_oauth_settings_preserve_unrelated_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / "settings.json").write_text(
+                '{"general":{"previewFeatures":true}}', encoding="utf-8"
+            )
+            manager = external_auth.GeminiAuthManager("gemini", config)
+
+            manager._prepare_oauth_settings()
+            payload = json.loads((config / "settings.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(payload["general"]["previewFeatures"])
+        self.assertEqual(payload["security"]["auth"]["selectedType"], "oauth-personal")
+
+    def test_logout_removes_only_known_oauth_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / "oauth_creds.json").write_text("{}", encoding="utf-8")
+            (config / "settings.json").write_text("{}", encoding="utf-8")
+            manager = external_auth.GeminiAuthManager("gemini", config)
+            version = subprocess.CompletedProcess(["gemini", "--version"], 0, "0.55.1\n", "")
+
+            with patch.object(external_auth, "_run", return_value=version):
+                snapshot = manager.logout()
+
+            self.assertFalse((config / "oauth_creds.json").exists())
+            self.assertTrue((config / "settings.json").exists())
+
+        self.assertFalse(snapshot["authenticated"])
+
+    def test_output_redacts_email_and_long_values(self) -> None:
+        long_value = "a" * 100
+        output = external_auth._safe_output(f"user@example.com {long_value}")
+
+        self.assertNotIn("user@example.com", output)
+        self.assertNotIn(long_value, output)
+
+
+if __name__ == "__main__":
+    unittest.main()

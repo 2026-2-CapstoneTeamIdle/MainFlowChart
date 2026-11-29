@@ -24,6 +24,31 @@ Invoke-RestMethod http://127.0.0.1:8001/health
 MCP endpoint는 `http://127.0.0.1:8001/mcp`이며 일반 REST endpoint가 아니라 MCP 클라이언트로
 접속해야 한다. 자세한 사용법은 [`MCPManager.md`](MCPManager.md)를 따른다.
 
+## LocalWeb 인증 볼륨
+
+`CI/CD/LocalWeb/compose.yaml`은 Codex, Claude Code, Gemini CLI 세션과 Unity 라이선스를
+서로 다른 Docker Volume에 저장한다.
+
+| Volume | 용도 |
+|---|---|
+| `main-flow-chart-codex-auth` | Codex Device Code 로그인 |
+| `main-flow-chart-claude-auth` | Claude Code 브라우저 로그인 |
+| `main-flow-chart-gemini-auth` | Gemini Google 수동 OAuth 캐시 |
+| `main-flow-chart-unity-config` | Unity CLI 계정 설정 |
+| `main-flow-chart-unity-license` | Unity Editor 라이선스 |
+
+LocalWeb 자체가 Docker 안에서 실행되므로, **Docker 컨테이너를 시작하기 전에** 그
+웹을 사용할 수는 없다. 구현된 사전 절차의 정확한 경계는 다음과 같다.
+
+1. LocalWeb 컨테이너를 시작한다.
+2. `http://127.0.0.1:8000`에서 AI CLI와 Unity에 로그인한다.
+3. Unity 라이선스를 활성화한다.
+4. 그 다음에 Unity Editor 검증과 WebGL 빌드를 시작한다.
+
+즉 라이선스 준비는 `docker compose up`보다 앞이 아니라 **Docker 내부 Unity Editor
+실행보다 앞**이다. 자세한 절차는
+[`CI/CD/LocalWeb/LocalWebManager.md`](../CI/CD/LocalWeb/LocalWebManager.md)를 따른다.
+
 기본 요청은 다음과 같다.
 
 ```text

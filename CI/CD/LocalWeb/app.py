@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from codex_auth import CodexAuthManager
+from external_auth import ClaudeAuthManager, GeminiAuthManager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from service import (
     FeatureRejectRequest,
     GenerationRequest,
@@ -19,6 +22,7 @@ from service import (
     resolve_webgl_preview_file,
     browse_project_directories,
 )
+from unity_auth import UnityAuthManager
 
 LOCAL_WEB_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = LOCAL_WEB_ROOT / "static"
@@ -37,11 +41,24 @@ class LocalWebStaticFiles(StaticFiles):
 settings_store = LocalWebSettingsStore()
 job_manager = WorkflowJobManager(settings_store)
 codex_auth_manager = CodexAuthManager()
+claude_auth_manager = ClaudeAuthManager()
+gemini_auth_manager = GeminiAuthManager()
+unity_auth_manager = UnityAuthManager()
+
+
+class AuthCodeRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=4096)
+
+
+class UnityLicenseActivationRequest(BaseModel):
+    mode: str
+    accept_eula: bool = False
+
 
 app = FastAPI(
     title="MainFlowChart Local Web",
     description="Local-only web shell for the MainFlowChart workflow.",
-    version="1.5.0",
+    version="1.6.0",
 )
 app.mount("/static", LocalWebStaticFiles(directory=STATIC_ROOT), name="static")
 
@@ -118,6 +135,117 @@ def logout_codex() -> dict[str, object]:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
 
+@app.get("/api/claude/auth")
+def claude_auth_status() -> dict[str, object]:
+    """Return Docker-local Claude Code installation and login state."""
+
+    return claude_auth_manager.snapshot()
+
+
+@app.post("/api/claude/auth/login", status_code=202)
+def start_claude_login() -> dict[str, object]:
+    try:
+        return claude_auth_manager.start_login()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/claude/auth/code", status_code=202)
+def submit_claude_auth_code(request: AuthCodeRequest) -> dict[str, object]:
+    try:
+        return claude_auth_manager.submit_code(request.code)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.post("/api/claude/auth/logout")
+def logout_claude() -> dict[str, object]:
+    try:
+        return claude_auth_manager.logout()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.get("/api/gemini/auth")
+def gemini_auth_status() -> dict[str, object]:
+    """Return Docker-local Gemini CLI installation and cached OAuth state."""
+
+    return gemini_auth_manager.snapshot()
+
+
+@app.post("/api/gemini/auth/login", status_code=202)
+def start_gemini_login() -> dict[str, object]:
+    try:
+        return gemini_auth_manager.start_login()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/gemini/auth/code", status_code=202)
+def submit_gemini_auth_code(request: AuthCodeRequest) -> dict[str, object]:
+    try:
+        return gemini_auth_manager.submit_code(request.code)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.post("/api/gemini/auth/logout")
+def logout_gemini() -> dict[str, object]:
+    try:
+        return gemini_auth_manager.logout()
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.get("/api/unity/auth")
+def unity_auth_status() -> dict[str, object]:
+    """Return Docker-local Unity account and Editor license state."""
+
+    return unity_auth_manager.snapshot()
+
+
+@app.post("/api/unity/auth/login", status_code=202)
+def start_unity_login() -> dict[str, object]:
+    try:
+        return unity_auth_manager.start_login()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/unity/license/activate")
+def activate_unity_license(request: UnityLicenseActivationRequest) -> dict[str, object]:
+    try:
+        return unity_auth_manager.activate(request.mode, accept_eula=request.accept_eula)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.post("/api/unity/auth/logout")
+def logout_unity() -> dict[str, object]:
+    try:
+        return unity_auth_manager.logout()
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
 @app.get("/api/config/models")
 def model_catalog() -> dict[str, object]:
     """Return role choices and only whether each server-side key is configured."""
@@ -177,6 +305,7 @@ def read_job(job_id: str, detail_features: str | None = None) -> dict[str, objec
 
 @app.post("/api/jobs/{job_id}/messages", status_code=202)
 def revise_project(job_id: str, request: ProjectRevisionRequest) -> dict[str, object]:
+    _require_unity_license()
     try:
         return job_manager.revise(job_id, request.message, request.image).snapshot()
     except KeyError as error:
@@ -230,6 +359,7 @@ def release_project_export(job_id: str, snapshot: str) -> None:
 def confirm_job(job_id: str) -> dict[str, object]:
     """Continue the full or asset-free workflow using exactly the shown Features."""
 
+    _require_unity_license()
     try:
         return job_manager.confirm(job_id).snapshot()
     except KeyError as error:
@@ -300,6 +430,7 @@ def open_job_project_folder(job_id: str) -> dict[str, str]:
 def build_job_webgl_preview(job_id: str) -> dict[str, object]:
     """Retry a completed job's WebGL Preview build."""
 
+    _require_unity_license()
     try:
         return job_manager.build_webgl(job_id).snapshot()
     except KeyError as error:
@@ -342,3 +473,23 @@ def _preview_response(project_id: str, asset_path: str) -> FileResponse:
     }
     headers = {"Cache-Control": "no-store" if path.name == "index.html" else "public, max-age=3600"}
     return FileResponse(path, media_type=media_types.get(path.suffix.lower()), headers=headers)
+
+
+def _require_unity_license() -> None:
+    if os.environ.get("MAINFLOW_REQUIRE_UNITY_LICENSE", "").strip().lower() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        return
+    state = unity_auth_manager.snapshot()
+    if state.get("license_active"):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Unity Editor 라이선스가 활성화되지 않았습니다. "
+            "설정의 Unity 준비 카드에서 로그인한 뒤 라이선스를 활성화하세요."
+        ),
+    )
