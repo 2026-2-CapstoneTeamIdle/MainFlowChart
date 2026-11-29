@@ -181,19 +181,35 @@
   };
   const requestPanel = requestForm.closest("section");
   const logPanel = workflowLog.closest("section");
-  document.querySelector("#connection-settings").append(codexAuthPanel);
-  codexAuthPanel.setAttribute("role", "tabpanel");
-  codexAuthPanel.setAttribute("aria-labelledby", "codex-tab");
+  const connectionPanels = {
+    codex: codexAuthPanel,
+    claude: claudeAuthPanel,
+    gemini: geminiAuthPanel,
+  };
+  const connectionSettings = document.querySelector("#connection-settings");
+  connectionSettings.append(...Object.values(connectionPanels));
+  for (const [provider, panel] of Object.entries(connectionPanels)) {
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `${provider}-tab`);
+  }
   document.querySelector("#ai-settings").append(document.querySelector("#models-heading").closest("section"));
-  const openSettings = () => { if (!dialog.open) dialog.showModal(); };
-  document.querySelector("#open-settings").addEventListener("click", openSettings);
+  const selectConnection = provider => {
+    if (!connectionPanels[provider]) return;
+    for (const [name, panel] of Object.entries(connectionPanels)) {
+      const selected = name === provider;
+      panel.hidden = !selected;
+      document.querySelector(`#${name}-tab`).setAttribute("aria-selected", String(selected));
+    }
+  };
+  const openSettings = provider => {
+    if (typeof provider === "string") selectConnection(provider);
+    if (!dialog.open) dialog.showModal();
+  };
+  selectConnection("codex");
+  document.querySelector("#open-settings").addEventListener("click", () => openSettings());
   document.querySelector("#close-settings").addEventListener("click", () => dialog.close());
-  for (const provider of ["codex", "claude"]) {
-    document.querySelector(`#${provider}-tab`).addEventListener("click", () => {
-      codexAuthPanel.hidden = provider !== "codex";
-      document.querySelector("#claude-connection").hidden = provider !== "claude";
-      for (const name of ["codex", "claude"]) document.querySelector(`#${name}-tab`).setAttribute("aria-selected", String(name === provider));
-    });
+  for (const provider of Object.keys(connectionPanels)) {
+    document.querySelector(`#${provider}-tab`).addEventListener("click", () => selectConnection(provider));
   }
   const theme = document.querySelector("#dark-mode-toggle");
   try { theme.checked = localStorage.getItem("mainflow.darkMode") === "true"; } catch {}
@@ -710,7 +726,7 @@
     logPanel.hidden = false;
     saveDraft(); renderList();
   });
-  window.addEventListener("mainflow:settings", openSettings);
+  window.addEventListener("mainflow:settings", event => openSettings(event.detail?.connection));
   window.addEventListener("mainflow:job-update", event => {
     const job = event.detail;
     const project = projects.find(project => project.jobId === job.job_id);

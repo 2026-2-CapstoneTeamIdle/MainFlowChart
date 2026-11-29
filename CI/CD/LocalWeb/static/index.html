@@ -40,70 +40,75 @@
         </div>
       </header>
 
-      <section id="codex-auth-panel" class="panel codex-auth-panel" aria-labelledby="agent-auth-heading">
+      <section id="codex-auth-panel" class="panel auth-provider-panel" aria-labelledby="codex-auth-heading">
         <div class="panel-heading">
           <div>
-            <p class="section-label">AGENT SESSIONS IN DOCKER</p>
-            <h2 id="agent-auth-heading">AI CLI 로그인</h2>
+            <p class="section-label">CODEX IN DOCKER</p>
+            <h2 id="codex-auth-heading">Codex 연결</h2>
           </div>
+          <span id="codex-auth-state" class="phase-badge">확인 중</span>
         </div>
-        <p class="section-help">
-          각 CLI의 공식 브라우저 로그인을 시작합니다. 인증 캐시는 서비스별 Docker Volume로
-          분리되며 토큰 내용은 웹 API나 작업 로그에 포함되지 않습니다.
+        <p id="codex-auth-message" class="section-help">
+          Codex 로그인 상태를 확인하고 있습니다.
         </p>
-        <div class="auth-grid">
-          <article class="auth-card">
-            <div class="auth-card__heading"><h3>Codex CLI</h3><span id="codex-auth-state" class="phase-badge">확인 중</span></div>
-            <p id="codex-auth-message" class="section-help">Codex 로그인 상태를 확인하고 있습니다.</p>
-            <div class="action-row">
-              <button id="codex-login-button" class="primary-button" type="button" disabled>Device Code로 로그인</button>
-              <button id="codex-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
-              <a id="codex-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
-            </div>
-            <div id="codex-device-details" class="auth-details" hidden>
-              <p>표시된 페이지에서 일회용 코드를 입력하세요.</p>
-              <code id="codex-device-code" class="device-code">코드 대기 중</code>
-              <pre id="codex-auth-output" class="auth-output" aria-live="polite"></pre>
-            </div>
-          </article>
-
-          <article id="claude-auth-panel" class="auth-card">
-            <div class="auth-card__heading"><h3>Claude Code</h3><span id="claude-auth-state" class="phase-badge">확인 중</span></div>
-            <p id="claude-auth-message" class="section-help">Claude Code 로그인 상태를 확인하고 있습니다.</p>
-            <div class="action-row">
-              <button id="claude-login-button" class="primary-button" type="button" disabled>브라우저로 로그인</button>
-              <button id="claude-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
-              <a id="claude-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
-            </div>
-            <div id="claude-auth-details" class="auth-details" hidden>
-              <pre id="claude-auth-output" class="auth-output" aria-live="polite"></pre>
-              <div id="claude-code-row" class="auth-code-row" hidden>
-                <input id="claude-auth-code" type="password" autocomplete="one-time-code" placeholder="필요한 경우 인증 코드 입력" />
-                <button id="claude-code-button" class="secondary-button" type="button">코드 전송</button>
-              </div>
-            </div>
-          </article>
-
-          <article id="gemini-auth-panel" class="auth-card">
-            <div class="auth-card__heading"><h3>Gemini CLI</h3><span id="gemini-auth-state" class="phase-badge">확인 중</span></div>
-            <p id="gemini-auth-message" class="section-help">Gemini Google 로그인 상태를 확인하고 있습니다.</p>
-            <div class="action-row">
-              <button id="gemini-login-button" class="primary-button" type="button" disabled>Google로 로그인</button>
-              <button id="gemini-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
-              <a id="gemini-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
-            </div>
-            <div id="gemini-auth-details" class="auth-details" hidden>
-              <pre id="gemini-auth-output" class="auth-output" aria-live="polite"></pre>
-              <div id="gemini-code-row" class="auth-code-row" hidden>
-                <input id="gemini-auth-code" type="password" autocomplete="one-time-code" placeholder="Google에서 받은 인증 코드" />
-                <button id="gemini-code-button" class="secondary-button" type="button">코드 전송</button>
-              </div>
-            </div>
-          </article>
+        <div class="action-row">
+          <button id="codex-login-button" class="primary-button" type="button" disabled>Device Code로 로그인</button>
+          <button id="codex-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+          <a id="codex-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+        </div>
+        <div id="codex-device-details" class="auth-details" hidden>
+          <p>표시된 페이지에서 일회용 코드를 입력하세요.</p>
+          <code id="codex-device-code" class="device-code">코드 대기 중</code>
+          <pre id="codex-auth-output" class="auth-output" aria-live="polite"></pre>
         </div>
         <p class="security-note">
-          로그인 캐시는 <code>codex-auth</code>, <code>claude-auth</code>, <code>gemini-auth</code>
-          전용 볼륨에만 저장됩니다. 제공자 간 인증 정보를 공유하지 않습니다.
+          로그인 캐시는 Docker의 <code>codex-auth</code> 전용 볼륨에만 저장됩니다.
+        </p>
+      </section>
+
+      <section id="claude-auth-panel" class="panel auth-provider-panel" aria-labelledby="claude-auth-heading" hidden>
+        <div class="panel-heading">
+          <div><p class="section-label">CLAUDE IN DOCKER</p><h2 id="claude-auth-heading">Claude 연결</h2></div>
+          <span id="claude-auth-state" class="phase-badge">확인 중</span>
+        </div>
+        <p id="claude-auth-message" class="section-help">Claude Code 로그인 상태를 확인하고 있습니다.</p>
+        <div class="action-row">
+          <button id="claude-login-button" class="primary-button" type="button" disabled>브라우저로 로그인</button>
+          <button id="claude-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+          <a id="claude-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+        </div>
+        <div id="claude-auth-details" class="auth-details" hidden>
+          <pre id="claude-auth-output" class="auth-output" aria-live="polite"></pre>
+          <div id="claude-code-row" class="auth-code-row" hidden>
+            <input id="claude-auth-code" type="password" autocomplete="one-time-code" placeholder="필요한 경우 인증 코드 입력" />
+            <button id="claude-code-button" class="secondary-button" type="button">코드 전송</button>
+          </div>
+        </div>
+        <p class="security-note">
+          로그인 캐시는 Docker의 <code>claude-auth</code> 전용 볼륨에만 저장됩니다.
+        </p>
+      </section>
+
+      <section id="gemini-auth-panel" class="panel auth-provider-panel" aria-labelledby="gemini-auth-heading" hidden>
+        <div class="panel-heading">
+          <div><p class="section-label">GEMINI IN DOCKER</p><h2 id="gemini-auth-heading">Gemini 연결</h2></div>
+          <span id="gemini-auth-state" class="phase-badge">확인 중</span>
+        </div>
+        <p id="gemini-auth-message" class="section-help">Gemini Google 로그인 상태를 확인하고 있습니다.</p>
+        <div class="action-row">
+          <button id="gemini-login-button" class="primary-button" type="button" disabled>Google로 로그인</button>
+          <button id="gemini-logout-button" class="danger-button" type="button" hidden>로그아웃</button>
+          <a id="gemini-auth-link" class="link-button is-hidden" target="_blank" rel="noopener noreferrer">로그인 페이지 열기</a>
+        </div>
+        <div id="gemini-auth-details" class="auth-details" hidden>
+          <pre id="gemini-auth-output" class="auth-output" aria-live="polite"></pre>
+          <div id="gemini-code-row" class="auth-code-row" hidden>
+            <input id="gemini-auth-code" type="password" autocomplete="one-time-code" placeholder="Google에서 받은 인증 코드" />
+            <button id="gemini-code-button" class="secondary-button" type="button">코드 전송</button>
+          </div>
+        </div>
+        <p class="security-note">
+          로그인 캐시는 Docker의 <code>gemini-auth</code> 전용 볼륨에만 저장됩니다.
         </p>
       </section>
 
@@ -389,9 +394,12 @@
         <span>완료 알림</span>
         <small id="notification-status" aria-live="polite">소리 · Chrome 알림 권한 요청</small>
       </label>
-      <div class="connection-tabs" role="tablist" aria-label="에이전트 연결"><button id="codex-tab" role="tab" aria-selected="true" aria-controls="codex-auth-panel" type="button">Codex 연결</button><button id="claude-tab" role="tab" aria-selected="false" aria-controls="claude-connection" type="button">Claude Code 연결</button></div>
+      <div class="connection-tabs" role="tablist" aria-label="에이전트 연결">
+        <button id="codex-tab" role="tab" aria-selected="true" aria-controls="codex-auth-panel" type="button">Codex 연결</button>
+        <button id="claude-tab" role="tab" aria-selected="false" aria-controls="claude-auth-panel" type="button">Claude 연결</button>
+        <button id="gemini-tab" role="tab" aria-selected="false" aria-controls="gemini-auth-panel" type="button">Gemini 연결</button>
+      </div>
       <div id="connection-settings"></div>
-      <section id="claude-connection" class="panel" role="tabpanel" aria-labelledby="claude-tab" hidden><h2>Claude Code 연결</h2><p>게임 생성 서버와 같은 환경에서 Claude Code CLI에 로그인하세요.</p><pre>claude auth login</pre><p>로그인 후 게임 구현 방식에서 Claude Code Agent Harness를 선택할 수 있습니다. 이 화면에서는 아직 Claude 로그인 상태 확인 및 브라우저 인증을 지원하지 않습니다.</p></section>
       <div id="ai-settings"></div>
     </dialog>
   </body>

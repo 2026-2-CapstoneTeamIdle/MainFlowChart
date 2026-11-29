@@ -887,19 +887,18 @@ async function startJob(mode) {
   if (notificationSettingEnabled()) void prepareCompletionNotifications({ requestPermission: true });
   const form = new FormData(requestForm);
   if (form.get("game_builder") === "codex_cli" && !codexAuthenticated) {
-    window.dispatchEvent(new Event("mainflow:settings"));
+    window.dispatchEvent(new CustomEvent("mainflow:settings", { detail: { connection: "codex" } }));
     codexAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     showToast("Codex CLI를 선택하려면 먼저 Docker 내부 Codex에 로그인하세요.", true);
     return;
   }
   if (form.get("game_builder") === "claude_code" && !claudeAuthenticated) {
-    window.dispatchEvent(new Event("mainflow:settings"));
+    window.dispatchEvent(new CustomEvent("mainflow:settings", { detail: { connection: "claude" } }));
     claudeAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     showToast("Claude Code를 선택하려면 먼저 Docker 내부 Claude Code에 로그인하세요.", true);
     return;
   }
   if (!unityLicenseActive) {
-    window.dispatchEvent(new Event("mainflow:settings"));
     unityAuthPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     showToast("게임 생성 전에 Docker 내부 Unity Editor 라이선스를 활성화하세요.", true);
     return;
