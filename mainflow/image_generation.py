@@ -212,7 +212,13 @@ def is_animated_character(plan: ImageAssetPlan, genre: GenreProfile) -> bool:
     return any(keyword in role for keyword in ANIMATED_PURPOSE_KEYWORDS)
 
 
-def build_prompt(plan: ImageAssetPlan, request: AssetGenerationRequest) -> str:
+def build_prompt(
+    plan: ImageAssetPlan,
+    request: AssetGenerationRequest,
+    style_prompt: str | None = None,
+) -> str:
+    """Prompt for one asset; ``style_prompt`` replaces the selected style's text."""
+
     background = TRANSPARENT_PROMPT if plan.transparent else OPAQUE_PROMPT
     width, height = plan.size
     dimensions = (
@@ -230,7 +236,7 @@ def build_prompt(plan: ImageAssetPlan, request: AssetGenerationRequest) -> str:
         f"{plan.description} (role: {plan.purpose}). "
         f"{pose}"
         f"{dimensions}"
-        f"Art style: {STYLE_PROMPTS[request['image_style']]}. "
+        f"Art style: {style_prompt or STYLE_PROMPTS[request['image_style']]}. "
         f"Mood: {MOOD_PROMPTS[request['mood_style']]}. "
         f"Viewpoint: {VIEWPOINT_PROMPTS[request['viewpoint']]}. "
         f"{background}, no text or letters, {ORIGINAL_DESIGN_PROMPT}"
@@ -254,6 +260,12 @@ class ImageRequest:
     height: int
     prompt: str
     reference: ReferenceImage | None = None
+    # Art style text from an analyzed reference image; overrides STYLE_PROMPTS[style].
+    style_prompt: str | None = None
+
+    @property
+    def art_style(self) -> str:
+        return self.style_prompt or STYLE_PROMPTS[self.style]
 
 
 class ImageGenerator(Protocol):

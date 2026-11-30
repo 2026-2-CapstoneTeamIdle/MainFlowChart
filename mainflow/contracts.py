@@ -607,6 +607,9 @@ class ImageDraft(TypedDict):
     assets: list[ImageAsset]
     missing_required_asset_ids: list[str]
     notes: list[str]
+    # Style the images were drawn and post-processed in. Differs from the request's
+    # image_style when an attached reference image's analyzed style took priority.
+    effective_image_style: NotRequired[ImageStyle]
 
 
 class SoundAssetRequired(TypedDict):

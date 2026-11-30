@@ -102,8 +102,9 @@ $env:LOCAL_LLM_MODEL="qwen2.5-coder-7b-q5-k-m"
 - 시점: `사이드뷰`, `탑다운`, `쿼터뷰`, `고정 화면`
 - 조건: 비어 있지 않은 한 문장
 
-`Custom` 이미지 스타일은 `--custom-image` 또는 요청 JSON의 `custom_image_path`로 PNG/JPG
-파일을 함께 제공한다.
+`--custom-image` 또는 요청 JSON의 `custom_image_path`로 PNG/JPG 참고 이미지를 첨부하면 그 그림체로
+모든 이미지를 생성한다(선택한 이미지 스타일보다 우선). `Custom` 스타일에서는 첨부가 필수다.
+자세한 동작은 [`docs/DockerManager.md`](docs/DockerManager.md)의 참고 이미지 그림체 항목을 참고한다.
 
 ## 실행
 

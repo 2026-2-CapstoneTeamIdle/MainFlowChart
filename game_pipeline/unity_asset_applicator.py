@@ -154,7 +154,9 @@ class UnityAssetApplicator:
         manifest: AssetBindingManifest = {
             "binding_version": "1.0.0",
             "contract_version": CONTRACT_VERSION,
-            "image_style": image_request["image_style"],
+            # Unity picks point filtering for pixel art; use the style the images were
+            # actually drawn in (a pixel art reference image overrides the selection).
+            "image_style": image_draft.get("effective_image_style") or image_request["image_style"],
             "entries": sorted(entries, key=lambda item: (item["asset_type"], item["asset_id"])),
             "missing_required_asset_ids": missing_required,
             "suppressed_placeholder_image_asset_ids": sorted(suppressed_placeholder_image_ids),

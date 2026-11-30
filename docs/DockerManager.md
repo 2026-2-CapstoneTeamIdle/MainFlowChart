@@ -75,7 +75,17 @@ docker compose run --rm mainflow `
 - `MAINFLOW_APPLY_IMAGE_ASSETS`: `on | off`, 기본값 `on`. 검증된 이미지를 Unity 프로젝트에 자동 적용한다.
   `off`로 명시하면 이미지는 생성·검증까지만 하고 `workspace/{project_id}/generated/images/`에 남긴다.
   이때 Unity는 기본 도형으로 표시되며 최종 검증은 이미지 적용 항목을 면제한다. 사운드는 그대로 적용된다.
-- `Custom` 스타일의 참고 이미지(`reference_image`)는 이미지 편집 endpoint로 함께 전달한다.
+- 참고 이미지(`reference_image`)를 첨부하면 그 그림체가 선택한 이미지 스타일보다 우선한다.
+  - `OPENAI_API_KEY`가 있으면 생성 전에 비전 모델(`MAINFLOW_OPENAI_MODEL`, 노드별
+    `LLM_REFERENCE_STYLE_MODEL`)로 한 번 그림체를 분석해 화풍·외곽선·명암·주요 색을 정리하고, 결과를
+    `generated/images/references/reference_style.json`에 저장한다. 이 설명이 모든 에셋 프롬프트의
+    Art style로 쓰이므로 로컬 이미지 서버도 같은 그림체를 따른다.
+  - 픽셀아트로 판정되면 픽셀아트 후처리(팔레트 축소)와 Unity Point 필터를 적용한다. 실제 적용된 스타일은
+    draft의 `effective_image_style`에 남는다.
+  - OpenAI 이미지 생성에는 참고 이미지를 함께 보내되, 그림체만 참고하고 캐릭터·사물·구도·배경은 복사하지
+    말라고 명시한다.
+  - 키가 없거나 분석이 실패하면 draft `notes`에 사유를 남기고 선택한 스타일로 생성한다. placeholder
+    백엔드에서는 분석하지 않는다.
 - 결과가 안전 필터에 차단되면 프롬프트를 바꿔 최대 3회 시도하고, 실패는 draft `notes`에 남긴다.
 
 에셋 종류(스프라이트, 초상화, UI, 타일셋, 일러스트, 배경), 크기와 투명 배경 여부는 게임 설계가
