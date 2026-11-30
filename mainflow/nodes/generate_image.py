@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
-from typing import cast
+from collections.abc import Callable
+from functools import partial
+from typing import Any, cast
 
 from PIL import Image
 
@@ -42,6 +44,14 @@ from mainflow.image_spritesheet import (
     sprite_sheets_enabled,
 )
 from mainflow.nodes._common import log
+from mainflow.reference_style import (
+    USAGE_PROVIDER,
+    ReferenceStyle,
+    analyze_reference_style,
+    reference_style_analysis_available,
+)
+
+ReferenceStyleAnalyzer = Callable[[bytes, str], ReferenceStyle]
 
 
 # Node 계약
@@ -56,6 +66,7 @@ from mainflow.nodes._common import log
 def generate_image_node(
     state: GenerateImageAgentInput,
     generator: ImageGenerator | None = None,
+    style_analyzer: ReferenceStyleAnalyzer | None = None,
 ) -> GenerateImageAgentOutput:
     """Generate image artifacts and return their immutable draft reference."""
     log("이미지 에셋을 생성합니다.")
@@ -107,18 +118,34 @@ def generate_image_node(
     assets: list[ImageAsset] = []
     notes = [f"generator={generator.name}"]
     missing_required_asset_ids: list[str] = []
+
+    # An attached reference image's art style takes priority over the selected style.
+    reference_style = None
+    style_usage = ApiUsageRecorder(manager.ensure_project(state["project_id"]), USAGE_PROVIDER)
+    if reference is None:
+        style_usage.record({"event": "not_requested", "reason": "no_reference_image"})
+    elif generator.name == "placeholder":
+        style_usage.record({"event": "provider_skipped", "reason": "placeholder_backend"})
+    else:
+        reference_style = _analyze_reference_style(
+            manager, state["project_id"], reference, notes, style_analyzer, style_usage.record
+        )
+    image_style = reference_style.image_style if reference_style else asset_request["image_style"]
+    style_prompt = reference_style.prompt if reference_style else None
+
     for plan in plan_assets(asset_request):
         width, height = plan.size
         image_request = ImageRequest(
             plan=plan,
-            style=asset_request["image_style"],
+            style=image_style,
             mood_style=asset_request["mood_style"],
             viewpoint=asset_request["viewpoint"],
             genre=asset_request["genre"],
             width=width,
             height=height,
-            prompt=build_prompt(plan, asset_request),
+            prompt=build_prompt(plan, asset_request, style_prompt),
             reference=reference,
+            style_prompt=style_prompt,
         )
         try:
             content = generator.generate(image_request)
@@ -162,7 +189,7 @@ def generate_image_node(
             )
         try:
             sheet, metadata = build_sprite_sheet(
-                content, plan, animations, asset_request["image_style"], strip_source
+                content, plan, animations, image_style, strip_source
             )
         except Exception as error:  # 시트는 부가 산출물이므로 실패해도 기본 에셋은 유지
             notes.append(f"{plan.asset_id} 스프라이트 시트 생성 실패: {error}")
@@ -208,6 +235,7 @@ def generate_image_node(
         "assets": assets,
         "missing_required_asset_ids": missing_required_asset_ids,
         "notes": notes,
+        "effective_image_style": image_style,
     }
     return {
         "image_draft": manager.write_json(
@@ -218,6 +246,44 @@ def generate_image_node(
             producer="generate_image",
         )
     }
+
+
+def _analyze_reference_style(
+    manager: ArtifactManager,
+    project_id: str,
+    reference: ReferenceImage,
+    notes: list[str],
+    analyzer: ReferenceStyleAnalyzer | None,
+    record_usage: Callable[[dict[str, Any]], None],
+) -> ReferenceStyle | None:
+    """Describe the reference image's art style, or None to keep the selected style."""
+
+    if analyzer is None:
+        if not reference_style_analysis_available():
+            record_usage({"event": "provider_skipped", "reason": "openai_api_key_missing"})
+            notes.append("reference_style: skipped, OPENAI_API_KEY is not set")
+            log(
+                "  - OPENAI_API_KEY가 없어 참고 이미지 그림체 분석을 건너뛰고 선택한 스타일을 씁니다."
+            )
+            return None
+        analyzer = partial(analyze_reference_style, usage_recorder=record_usage)
+    try:
+        style = analyzer(reference.content, reference.media_type)
+    except Exception as error:  # noqa: BLE001 - 분석 실패 시 기존처럼 선택한 스타일로 생성
+        notes.append(f"reference_style: analysis failed, using the selected style ({error})")
+        log(f"  ! 참고 이미지 그림체 분석 실패, 선택한 스타일을 씁니다: {error}")
+        return None
+    manager.write_json(
+        project_id,
+        "image",
+        "references/reference_style.json",
+        style.to_json(),
+        producer="generate_image",
+    )
+    notes.append(f"reference_style={style.image_style}")
+    kind = "픽셀아트" if style.pixel_art else "일반"
+    log(f"  - 참고 이미지 그림체({kind})를 모든 이미지에 적용합니다: {style.description[:80]}")
+    return style
 
 
 def _strip_source(

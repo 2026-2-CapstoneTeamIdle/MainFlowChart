@@ -400,8 +400,8 @@ function updateCustomImageState() {
   const customSelected = imageStyle.value === "Custom";
   customImage.required = customSelected;
   customImageHelp.textContent = customSelected
-    ? "Custom 스타일에는 PNG/JPG 참고 이미지가 반드시 필요합니다."
-    : "선택한 스타일과 함께 캐릭터·배경·색감 참고 자료로 전달합니다.";
+    ? "Custom 스타일에는 PNG/JPG 참고 이미지가 반드시 필요하며, 이 이미지의 그림체로 생성합니다."
+    : "첨부하면 이 이미지의 그림체를 분석해 선택한 스타일보다 우선 적용합니다. 캐릭터·구도는 복사하지 않습니다.";
 }
 
 function setModelSettingsExpanded(expanded) {

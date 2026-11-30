@@ -79,7 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--custom-image",
         type=Path,
-        help="PNG/JPG reference required when --image-style Custom is selected.",
+        help=(
+            "PNG/JPG art style reference. Its analyzed art style is applied to every "
+            "generated image ahead of --image-style. Required for --image-style Custom."
+        ),
     )
     parser.add_argument(
         "--workspace",

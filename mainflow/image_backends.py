@@ -32,7 +32,6 @@ from PIL import Image, ImageChops, ImageDraw
 
 from game_pipeline.asset_specs import is_grounded_object
 from mainflow.image_generation import (
-    STYLE_PROMPTS,
     ImageGenerator,
     ImageKind,
     ImageRequest,
@@ -79,6 +78,13 @@ EXACT_FLOODFILL_MAX_PIXELS = 256 * 256
 # Models that cannot output alpha draw sprites on a flat background, which
 # postprocess() removes afterwards.
 FLAT_BACKGROUND_PROMPT = " Plain solid white background, no shadow, no scenery."
+# The user's reference image is sent with every asset request. Without this the model
+# tends to redraw the reference itself (its character, objects or scene) for each asset.
+REFERENCE_USAGE_PROMPT = (
+    "Use the attached image only as an art style reference: match its rendering, palette, "
+    "line work and shading, but do not copy its characters, objects, composition or "
+    "background. Draw the following new subject: "
+)
 MODERATION_RETRY_SUFFIXES = (
     "",
     " Give it a unique silhouette and an unusual color scheme.",
@@ -243,7 +249,7 @@ class OpenAIImageGenerator:
             f"of {description} ({animation} animation). Frames are arranged left to right in a "
             "single row with even spacing and empty space between them. Every frame shows the "
             "full body facing right at the same scale, with the same face, outfit, colors and "
-            f"proportions as the reference. Art style: {STYLE_PROMPTS[request.style]}. "
+            f"proportions as the reference. Art style: {request.art_style}. "
             "No text, no grid lines, no frame borders, no shadows."
         )
 
@@ -285,6 +291,8 @@ class OpenAIImageGenerator:
         return self._explain_model_errors(lambda: _retry_moderation(call))
 
     def _generate_once(self, request: ImageRequest, prompt: str, background: str) -> bytes:
+        if request.reference is not None:
+            prompt = REFERENCE_USAGE_PROMPT + prompt
         options: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,

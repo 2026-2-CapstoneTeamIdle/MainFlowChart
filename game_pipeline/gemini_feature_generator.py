@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -11,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -198,18 +199,39 @@ class OpenAIJsonClient:
             reasoning_effort=reasoning_effort,
         )
 
-    def generate_json(self, prompt: str, schema: Mapping[str, Any]) -> Mapping[str, Any]:
+    def generate_json(
+        self,
+        prompt: str,
+        schema: Mapping[str, Any],
+        *,
+        images: Sequence[tuple[bytes, str]] = (),
+        on_usage: Callable[[Mapping[str, Any]], None] | None = None,
+    ) -> Mapping[str, Any]:
+        """Return the schema-shaped JSON answer; ``images`` are (bytes, media type) inputs.
+
+        ``on_usage`` receives the response's ``usage`` object as soon as a response body
+        arrives, before the answer is validated, so billed tokens are reported even when
+        the answer is later rejected.
+        """
+
         schema_fingerprint = hashlib.sha256(
             json.dumps(schema, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:12]
+        text = prompt + "\n\nReturn only the JSON object required by the schema."
+        content: str | list[dict[str, str]] = text
+        if images:
+            content = [{"type": "input_text", "text": text}] + [
+                {
+                    "type": "input_image",
+                    "image_url": (
+                        f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+                    ),
+                }
+                for data, media_type in images
+            ]
         payload: dict[str, Any] = {
             "model": self.model,
-            "input": [
-                {
-                    "role": "user",
-                    "content": prompt + "\n\nReturn only the JSON object required by the schema.",
-                }
-            ],
+            "input": [{"role": "user", "content": content}],
             "max_output_tokens": self._response_token_budget(schema),
             "store": False,
             "text": {
@@ -256,6 +278,9 @@ class OpenAIJsonClient:
 
         try:
             response_payload = json.loads(response_body)
+            if on_usage is not None and isinstance(response_payload, dict):
+                usage = response_payload.get("usage")
+                on_usage(usage if isinstance(usage, dict) else {})
             if response_payload.get("status") == "incomplete":
                 reason = (response_payload.get("incomplete_details") or {}).get("reason")
                 raise StructuredOutputError(
