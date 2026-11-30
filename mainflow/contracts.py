@@ -820,6 +820,18 @@ class VisualValidationFinding(TypedDict):
     suggested_files: list[str]
 
 
+class VisualRepairDirective(TypedDict):
+    directive_id: str
+    criterion_id: str
+    category: Literal["tile_surface", "sprite_placement", "ui_text", "visual_presentation"]
+    severity: Literal["warning", "error"]
+    problem: str
+    required_change: str
+    target_files: list[str]
+    protected_systems: list[str]
+    evidence: NotRequired[list[str]]
+
+
 class VisualValidationAttempt(TypedDict):
     attempt: int
     status: Literal["passed", "needs_revision", "failed"]
@@ -828,6 +840,7 @@ class VisualValidationAttempt(TypedDict):
     screenshot: ArtifactReference | None
     checklist_results: list[VisualChecklistResult]
     findings: list[VisualValidationFinding]
+    repair_directives: NotRequired[list[VisualRepairDirective]]
     modified_files: list[str]
     compile_passed: bool | None
     feature_checklist_passed: bool | None
@@ -869,6 +882,7 @@ class VisualQualityReport(TypedDict, total=False):
     criteria: list[VisualQualityCriterionResult]
     mood: dict[str, object]
     findings: list[VisualQualityFinding]
+    repair_directives: list[VisualRepairDirective]
     captures: list[dict[str, object]]
     source_integrity: dict[str, object]
     limitations: list[str]

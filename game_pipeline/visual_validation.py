@@ -44,9 +44,21 @@ VISUAL_MAX_TOKENS_ENV = "LLM_VISUAL_VALIDATION_MAX_TOKENS"
 VISUAL_REVIEW_ATTEMPTS_ENV = "LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS"
 DEFAULT_VLM_MODEL = "qwen3-vl-4b-instruct-q4-k-m"
 MAX_VISUAL_ATTEMPTS = 3
-REQUIRED_VISUAL_IDS = frozenset(f"VC{index:02d}" for index in range(1, 9))
+REQUIRED_VISUAL_IDS = frozenset(
+    [*(f"VC{index:02d}" for index in range(1, 9)), "VC11", "VC12", "VC13"]
+)
 VISUAL_CAPTURE_TEST = "TeamIdle.GameTemplate.VisualTests.VisualCaptureTests"
 VISUAL_PROJECT_ROOT = Path("game/unity_project")
+VISUAL_REPAIR_POLICY = """VISUAL-ONLY REPAIR POLICY:
+- For VC11, fix Tilemap cell/tile layout or SpriteRenderer DrawMode.Tiled and size. Preserve
+  repeat scale, pixel density, and seamless edges; never stretch the gameplay root to fake tiling.
+- For VC12, preserve source aspect ratio and adjust only the renderer, presentation child, or UI
+  RectTransform placement/size.
+- For VC13, fix visible strings, font fallback, Text/TMP presentation, or UI layout only. Do not
+  change gameplay state or acceptance thresholds to match the displayed text.
+- Do not change root gameplay Transform values, Collider/Rigidbody geometry, gameplay coordinates,
+  tests, Packages, or ProjectSettings. Preserve already working features.
+"""
 
 
 def visual_validation_enabled(value: str | None = None) -> bool:
@@ -90,6 +102,46 @@ def _strict_json(text: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
+def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> list[dict[str, Any]]:
+    """Turn untrusted VLM findings into bounded requests for the file repair layer."""
+
+    categories = {
+        "VC11": "tile_surface",
+        "VC12": "sprite_placement",
+        "VC13": "ui_text",
+    }
+    inventory_set = set(inventory)
+    directives: list[dict[str, Any]] = []
+    for index, finding in enumerate(review.get("findings", []), start=1):
+        if not isinstance(finding, dict):
+            continue
+        criterion_id = str(finding.get("criterion_id", "VISUAL"))
+        suggested_files = finding.get("suggested_files", [])
+        if not isinstance(suggested_files, list):
+            suggested_files = []
+        target_files = [
+            path for path in suggested_files if isinstance(path, str) and path in inventory_set
+        ]
+        directives.append(
+            {
+                "directive_id": f"VR{index:02d}",
+                "criterion_id": criterion_id,
+                "category": categories.get(criterion_id, "visual_presentation"),
+                "severity": finding.get("severity", "warning"),
+                "problem": str(finding.get("message", "")).strip(),
+                "required_change": str(finding.get("recommendation", "")).strip(),
+                "target_files": list(dict.fromkeys(target_files)),
+                "protected_systems": [
+                    "root gameplay Transform",
+                    "Collider and Rigidbody geometry",
+                    "gameplay state and acceptance thresholds",
+                    "Assets/Tests, Packages, and ProjectSettings",
+                ],
+            }
+        )
+    return directives
+
+
 class VisualTargetGenerator(Protocol):
     """Boundary implemented by the workflow layer, independent of asset backends."""
 
@@ -107,7 +159,11 @@ def build_visual_target_prompt(request: ParsedRequest, logic: LogicAnalysis) -> 
         f"art style: {request['image_style']}; mood: {request['mood_style']}. "
         f"User request: {request['condition']}. Visible gameplay features: {features}. "
         "Show the player, traversable play space, threats or objectives, and a readable minimal "
-        "HUD. Use a 16:9 composition, no logos, no mock-device frame, no explanatory text."
+        "HUD. Show repeatable terrain at a consistent tile scale without stretched textures, and "
+        "keep gameplay sprites at readable, role-appropriate sizes with their aspect ratios intact. "
+        "Render HUD and instructions as complete, readable text without clipping, broken glyphs, "
+        "placeholder copy, or unintended language mixing. "
+        "Use a 16:9 composition, no logos, no mock-device frame, no explanatory text."
     )
 
 
@@ -224,6 +280,8 @@ VISUAL CHECKLIST:
 
 EDITABLE PROJECT FILE INVENTORY (hints only; do not claim you read contents):
 {json.dumps(inventory[:600], ensure_ascii=False)}
+
+{VISUAL_REPAIR_POLICY}
 
 Keep every message under 12 words and return at most 3 findings. Return exactly this compact JSON
 shape and include every criterion ID {list(checklist_ids)}:
@@ -493,7 +551,12 @@ class VisualValidationWorkflow:
 
         for attempt_number in range(1, self.attempts + 1):
             current, _ = self.capture.capture(project_root)
-            current_reference = record_image(f"visual/attempt_{attempt_number}.png", current)
+            capture_name = (
+                "visual/initial.png"
+                if attempt_number == 1
+                else f"visual/vlm_round_{attempt_number - 1:02d}.png"
+            )
+            current_reference = record_image(capture_name, current)
             review, model = self.reviewer_factory().review(
                 target=target,
                 current=current,
@@ -527,10 +590,19 @@ class VisualValidationWorkflow:
                     "target_image": target_reference,
                     "summary": f"Visual validation passed on attempt {attempt_number}.",
                 }
+            repair_directives = analyze_visual_findings(review, inventory)
+            attempt["repair_directives"] = repair_directives
             if attempt_number == self.attempts:
                 break
             try:
-                repair = self._repair(project_root, workspace_root, draft, request, review)
+                repair = self._repair(
+                    project_root,
+                    workspace_root,
+                    draft,
+                    request,
+                    review,
+                    repair_directives,
+                )
             except Exception as error:  # noqa: BLE001 - retain the completed visual evidence
                 attempt["status"] = "failed"
                 attempt["summary"] += f" Repair failed: {type(error).__name__}: {error}"
@@ -558,6 +630,7 @@ class VisualValidationWorkflow:
         draft: GameLogicDraft,
         request: ParsedRequest,
         review: dict[str, Any],
+        repair_directives: list[dict[str, Any]],
     ) -> VisualRepairOutcome:
         snapshots = {
             path: (project_root / path).read_text(encoding="utf-8")
@@ -566,15 +639,16 @@ class VisualValidationWorkflow:
         failures = [
             ChecklistResult(
                 feature_id=str(item.get("criterion_id", "VISUAL")),
-                feature_name="시각 검증",
+                feature_name=f"시각 검증/{item.get('category', 'visual_presentation')}",
                 status="failed",
                 message=(
-                    f"{item.get('message', '')}; recommendation={item.get('recommendation', '')}"
-                    f"; suggested_files={item.get('suggested_files', [])}"
+                    f"{item.get('problem', '')}; required_change={item.get('required_change', '')}"
+                    f"; target_files={item.get('target_files', [])}"
+                    f"; protected_systems={item.get('protected_systems', [])}"
                 ),
                 test_name="visual_validation",
             )
-            for item in review.get("findings", [])
+            for item in repair_directives
             if isinstance(item, dict)
         ]
         if not failures:
@@ -591,7 +665,9 @@ class VisualValidationWorkflow:
         plan = repair_ai.repair(
             project_root,
             failures,
-            json.dumps(review, ensure_ascii=False),
+            f"{VISUAL_REPAIR_POLICY}\n\nSTRUCTURED_REPAIR_DIRECTIVES:\n"
+            f"{json.dumps(repair_directives, ensure_ascii=False)}\n\nVISUAL_REVIEW:\n"
+            f"{json.dumps(review, ensure_ascii=False)}",
         )
         validation = self._hard_validation(project_root, workspace_root, draft, request)
         if not validation.compile_passed or not validation.feature_checklist_passed:

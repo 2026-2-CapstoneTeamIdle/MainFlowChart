@@ -12,6 +12,7 @@ from game_pipeline.visual_validation import (
     VisualRepairOutcome,
     VisualValidationWorkflow,
     VisualVLMReviewer,
+    analyze_visual_findings,
     load_visual_checklist,
     visual_attempt_limit,
     visual_validation_enabled,
@@ -66,6 +67,9 @@ class _Reviewer:
 
 class _Repair:
     def repair(self, project_root, failures, compile_log):
+        assert failures[0].feature_name == "시각 검증/visual_presentation"
+        assert "STRUCTURED_REPAIR_DIRECTIVES" in compile_log
+        assert "root gameplay Transform" in compile_log
         path = project_root / "Assets/GameTemplate/Generated/layout.json"
         path.write_text('{"x": 2}', encoding="utf-8")
         return RepairPlan(("Assets/GameTemplate/Generated/layout.json",), "layout", ("move",))
@@ -195,9 +199,9 @@ class VisualValidationTest(unittest.TestCase):
             workflow.assert_not_called()
 
     def test_vlm_retries_incomplete_checklist_response(self) -> None:
-        checklist_ids = tuple(f"VC{index:02d}" for index in range(1, 11))
+        checklist_ids = tuple(f"VC{index:02d}" for index in range(1, 14))
         responses = []
-        for count in (9, 10):
+        for count in (12, 13):
             responses.append(
                 json.dumps(
                     {
@@ -318,7 +322,46 @@ class VisualValidationTest(unittest.TestCase):
     def test_repository_checklist_has_stable_ids(self) -> None:
         checklist = Path(__file__).resolve().parents[1] / "Visual Checklist.md"
         _, ids = load_visual_checklist(checklist)
-        self.assertEqual(ids, tuple(f"VC{index:02d}" for index in range(1, 11)))
+        self.assertEqual(ids, tuple(f"VC{index:02d}" for index in range(1, 14)))
+
+    def test_vlm_prompt_requires_tile_and_render_only_size_repairs(self) -> None:
+        prompt = VisualVLMReviewer._prompt(
+            "visual checklist",
+            ("VC11", "VC12", "VC13"),
+            {
+                "contract_version": CONTRACT_VERSION,
+                "image_style": "Pixel Art",
+                "mood_style": "Fantasy",
+                "genre": "플랫포머",
+                "viewpoint": "사이드뷰",
+                "condition": "보석을 모은다.",
+                "custom_image": None,
+            },
+            [],
+        )
+        self.assertIn("SpriteRenderer DrawMode.Tiled", prompt)
+        self.assertIn("preserve source aspect ratio", prompt)
+        self.assertIn("Do not change root gameplay Transform", prompt)
+        self.assertIn("visible strings", prompt)
+
+    def test_visual_findings_are_bounded_for_file_repair_layer(self) -> None:
+        directives = analyze_visual_findings(
+            {
+                "findings": [
+                    {
+                        "severity": "error",
+                        "criterion_id": "VC13",
+                        "message": "button text is clipped",
+                        "recommendation": "resize text container",
+                        "suggested_files": ["Assets/UI.cs", "../../outside.cs"],
+                    }
+                ]
+            },
+            ["Assets/UI.cs"],
+        )
+        self.assertEqual(directives[0]["category"], "ui_text")
+        self.assertEqual(directives[0]["target_files"], ["Assets/UI.cs"])
+        self.assertIn("Collider and Rigidbody geometry", directives[0]["protected_systems"])
 
     def test_vlm_cannot_pass_with_failed_required_criterion(self) -> None:
         results = [
@@ -328,7 +371,7 @@ class VisualValidationTest(unittest.TestCase):
                 "message": "evidence",
                 "evidence": [],
             }
-            for index in range(1, 11)
+            for index in range(1, 14)
         ]
         with self.assertRaises(ValueError):
             VisualVLMReviewer._validate(
@@ -339,7 +382,7 @@ class VisualValidationTest(unittest.TestCase):
                     "checklist_results": results,
                     "findings": [],
                 },
-                tuple(f"VC{index:02d}" for index in range(1, 11)),
+                tuple(f"VC{index:02d}" for index in range(1, 14)),
             )
 
     def test_compact_vlm_payload_is_expanded_to_contract(self) -> None:
@@ -471,8 +514,8 @@ class VisualValidationTest(unittest.TestCase):
                 images,
                 [
                     "visual/target.png",
-                    "visual/attempt_1.png",
-                    "visual/attempt_2.png",
+                    "visual/initial.png",
+                    "visual/vlm_round_01.png",
                 ],
             )
 

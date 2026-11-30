@@ -92,6 +92,20 @@ VISUAL_QUALITY_CRITERIA = (
         "중요한 의미가 색상에만 의존하지 않고 텍스트, 아이콘 또는 형태로 전달된다.",
     ),
     VisualQualityCriterion(
+        "UQ07",
+        "UI Text",
+        "텍스트 렌더링 완전성",
+        8.0,
+        "HUD, 버튼과 안내문에 잘림, 겹침이나 깨진 글리프가 없고 읽을 수 있게 표시된다.",
+    ),
+    VisualQualityCriterion(
+        "UQ08",
+        "UI Text",
+        "텍스트 내용 품질",
+        8.0,
+        "보이는 문구에 오탈자, 미완성 문장, placeholder나 의도하지 않은 언어 혼용이 없다.",
+    ),
+    VisualQualityCriterion(
         "SQ01",
         "Sprites & Tiles",
         "캐릭터·맵 스프라이트 스타일 일관성",
@@ -104,6 +118,20 @@ VISUAL_QUALITY_CRITERIA = (
         "타일 경계와 지형 연결",
         10.0,
         "타일 이웃, 모서리와 지형 전환이 틈이나 부자연스러운 단절 없이 연결된다.",
+    ),
+    VisualQualityCriterion(
+        "SQ03",
+        "Sprites & Tiles",
+        "타일맵·반복 이미지 크기",
+        10.0,
+        "Tilemap 또는 반복 이미지의 셀 크기, 간격과 픽셀 밀도가 일정하며 늘어짐이나 이음새가 없다.",
+    ),
+    VisualQualityCriterion(
+        "SQ04",
+        "Sprites & Tiles",
+        "오브젝트 배치 크기와 비율",
+        10.0,
+        "오브젝트가 역할과 월드에 맞는 상대 크기와 종횡비를 유지하며 잘림이나 겹침이 없다.",
     ),
     VisualQualityCriterion(
         "AQ01",
@@ -513,6 +541,12 @@ RUBRIC:
 {json.dumps(rubric, ensure_ascii=False)}
 
 Use Likert ratings 1..5. Judge animation continuity from the 28 motion frames, not from one still.
+Treat both Unity Tilemap and SpriteRenderer DrawMode.Tiled surfaces as tiled imagery. For SQ03,
+check repeated scale, seams, gaps, overlap, stretching, and pixel-density consistency across captures.
+For SQ04, compare the relative visual footprint and aspect ratio of player, enemies, collectibles,
+terrain, decorations, and UI. Do not infer exact Collider values from pixels alone.
+For UQ07 and UQ08, inspect only visible text for clipping, overlap, missing glyphs, readability,
+spelling, incomplete or placeholder copy, unintended language mixing, and on-screen contradictions.
 Use only supplied capture IDs as evidence. Mood is reference-only and excluded from the total score.
 Return exactly one JSON object with this shape:
 {{
@@ -645,6 +679,43 @@ def compare_source_snapshots(
     }
 
 
+def analyze_visual_quality_findings(evaluation: dict[str, Any]) -> list[dict[str, Any]]:
+    """Create permission-free repair handoffs from evidence-grounded VLM findings."""
+
+    categories = {
+        "SQ02": "tile_surface",
+        "SQ03": "tile_surface",
+        "SQ04": "sprite_placement",
+        "UQ07": "ui_text",
+        "UQ08": "ui_text",
+    }
+    severity_map = {"low": "warning", "medium": "warning", "high": "error"}
+    directives: list[dict[str, Any]] = []
+    for index, finding in enumerate(evaluation.get("findings", []), start=1):
+        if not isinstance(finding, dict):
+            continue
+        criterion_id = str(finding.get("criterion_id", "VISUAL"))
+        directives.append(
+            {
+                "directive_id": f"VQ{index:02d}",
+                "criterion_id": criterion_id,
+                "category": categories.get(criterion_id, "visual_presentation"),
+                "severity": severity_map.get(str(finding.get("severity", "low")), "warning"),
+                "problem": str(finding.get("message", "")).strip(),
+                "required_change": str(finding.get("recommendation", "")).strip(),
+                "target_files": [],
+                "protected_systems": [
+                    "root gameplay Transform",
+                    "Collider and Rigidbody geometry",
+                    "gameplay state and acceptance thresholds",
+                    "validated asset bytes and manifests",
+                ],
+                "evidence": list(finding.get("evidence", [])),
+            }
+        )
+    return directives
+
+
 def build_visual_quality_report(
     *,
     run_id: str,
@@ -707,6 +778,7 @@ def build_visual_quality_report(
         "criteria": criteria,
         "mood": evaluation["mood"],
         "findings": evaluation["findings"],
+        "repair_directives": analyze_visual_quality_findings(evaluation),
         "captures": [
             {
                 "capture_id": capture.capture_id,

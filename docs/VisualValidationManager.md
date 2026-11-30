@@ -1,6 +1,6 @@
 # Visual Validation Manager
 
-버전: 1.1.0
+버전: 1.2.0
 
 ## 목적과 순서
 
@@ -12,9 +12,18 @@
 2. 검증 전용 `run_node_llm(output="image")` 호출로 16:9 목표 게임 화면을 만든다.
 3. 그래픽이 활성화된 Unity Play Mode에서 실제 게임 화면을 캡처한다.
 4. Qwen3-VL-4B-Instruct Q4_K_M이 두 이미지와 `Visual Checklist.md`, 프로젝트 파일 목록을 비교한다.
-5. 실패 finding을 기존 공통 LLM provider와 체크리스트 수정기를 통해 생성 프로젝트 파일에 반영한다.
-6. Unity 컴파일·Play Mode·기능 체크리스트를 다시 통과한 경우에만 재캡처한다.
-7. 최초 비교를 포함해 최대 3회 실행한 뒤 최종 검증이 프로젝트를 다시 검사하고 ZIP을 만든다.
+5. 타일맵·반복 이미지의 늘어짐/이음새, 오브젝트 이미지의 배치 크기/종횡비, 텍스트의
+   렌더링·내용 품질을 포함해 판정한다.
+6. VLM finding을 `tile_surface`, `sprite_placement`, `ui_text`, `visual_presentation` 중 하나의
+   구조화 수정 요청으로 분석한다. VLM이 제안한 경로는 실제 수정 가능 목록과 일치할 때만
+   상위 파일 수정 계층에 전달한다.
+7. 구조화 요청을 기존 공통 LLM provider와 체크리스트 수정기에 전달해 생성 프로젝트 파일에
+   반영한다. 원본 VLM 응답과 분석된 `repair_directives`는 회차별 결과에 함께 남는다.
+   타일은 Tilemap 셀 또는 Tiled Sprite의 반복 표현을, 크기는 Renderer·표현용 자식·UI
+   RectTransform만 수정하며 루트 물리 오브젝트는 보존한다. 텍스트 수정은 문자열·폰트
+   fallback·Text/TMP·UI layout으로 한정한다.
+8. Unity 컴파일·Play Mode·기능 체크리스트를 다시 통과한 경우에만 재캡처한다.
+9. 최초 비교를 포함해 최대 3회 실행한 뒤 최종 검증이 프로젝트를 다시 검사하고 ZIP을 만든다.
 
 컴파일 또는 기능 검증을 깨뜨린 수정은 해당 파일을 원본 내용으로 되돌린다. 테스트, 패키지,
 ProjectSettings는 수정 대상이 아니다.
@@ -107,7 +116,8 @@ Unity Linux Editor, WebGL Build Support와 Xvfb를 포함하며, 컨테이너에
 - `validation/visual_validation_result.json`: 모드, 상태, 모델, 회차별 점수/finding/수정 파일
 - `validation/visual_target_source_*.png`: `run_node_llm`이 만든 검증 전용 원본
 - `validation/visual/target.png`: 목표 화면
-- `validation/visual/attempt_N.png`: 회차별 Unity 실제 캡처
+- `validation/visual/initial.png`: VLM 수정 전 최초 Unity 실제 캡처
+- `validation/visual/vlm_round_01.png`, `vlm_round_02.png`: 1·2차 VLM 수정 후 재캡처
 
 비활성 실행도 `visual_validation_result.json`에 `mode=disabled`, `status=skipped`를 남긴다.
 
@@ -131,10 +141,19 @@ uv run --locked python -m mainflow.run_flow `
 2. 테스트 입력으로 위·오른쪽·아래·왼쪽을 적용하고 방향당 7장, 총 28장의 연속 프레임을
    캡처한다.
 3. 총 31장과 `Visual Quality Checklist.md`, 사용자 요청을 VLM에 전달한다.
-4. UI, Sprites & Tiles, Sprite Animation Continuity를 1~5점으로 평가한다.
-5. 가중 리커트 점수, 100점 환산 점수, finding과 근거 캡처를 JSON·HTML로 저장한다.
+4. UI, Sprites & Tiles, Sprite Animation Continuity를 1~5점으로 평가한다. Sprites & Tiles에는
+   타일맵·반복 이미지 크기와 오브젝트 배치 크기·종횡비가, UI Text에는 텍스트 렌더링·내용
+   품질이 별도 항목으로 포함된다.
+5. 가중 리커트 점수, 100점 환산 점수, finding, 구조화 `repair_directives`와 근거 캡처를
+   JSON·HTML로 저장한다.
 6. 평가 전후 `Assets`, `Packages`, `ProjectSettings` 해시를 비교해 게임 소스가 수정되지
    않았음을 기록한다.
+
+Quality Report 실행 자체는 계속 읽기 전용이다. 이후 `game_quality_validator` Node는 보고서의
+`repair_directives`를 읽어 `presentation` finding으로 승격하며, 게임 제작기가 Codex CLI 또는
+Claude Code이면 기존 CLI 파일 수정 계층에 전달한다. 따라서 VLM에는 파일 쓰기 권한이 없고,
+상위 수정 계층만 Unity 소스를 바꾼 뒤 컴파일·Play Mode 검증을 수행한다. 수정 화면을 VLM으로
+다시 확인하려면 자동 Visual Validation 재시도 또는 Quality Report 재실행이 필요하다.
 
 이미 생성과 기능 검증을 마친 프로젝트는 전체 파이프라인을 다시 실행하지 않고 다음 명령으로
 평가할 수 있다. 해당 프로젝트에는 이 버전의 `VisualQualityCaptureTests`가 포함되어 있어야 한다.
@@ -197,14 +216,14 @@ Quality Report의 점수는 자동 수정이나 최종 통과 판정에 사용�
 
 - Unity Play Mode에서 정적 3장과 네 방향 연속 프레임 28장, 총 31장 캡처 성공
 - `codex exec --image`로 31장을 전달하고 `gpt-5.6-luna`로 시각 품질 평가 성공
-- 9개 루브릭 항목을 누락 없이 구조화 JSON으로 반환하고 finding 6개 생성
+- 당시 9개 루브릭 항목을 누락 없이 구조화 JSON으로 반환하고 finding 6개 생성
 - 별도 OpenAI API 키와 LocalAI VLM 없이 현재 Codex ChatGPT 인증만 사용
 
 2026-10-30에 Windows Unity 6000.3.20f1과 LocalAI v4.11.0에서 다음을 확인했다.
 
 - Qwen3-VL Q4_K_M 본체와 Q8 vision projector 다운로드 및 해시 검증 완료
 - workspace PNG 두 장을 넣은 `/v1/chat/completions` vision 요청 성공
-- 공통 `VisualVLMReviewer`가 압축 JSON을 계약 형식으로 확장해 VC01~VC10을 모두 반환
+- 공통 `VisualVLMReviewer`가 압축 JSON을 계약 형식으로 확장해 당시 VC01~VC10을 모두 반환
 - Unity Play Mode에서 RenderTexture로 1280×720 화면 캡처 후 PNG 변환 성공
 - 같은 Unity 캡처를 목표/현재 화면으로 비교한 결과: `passed`, 80점, finding 0개
 

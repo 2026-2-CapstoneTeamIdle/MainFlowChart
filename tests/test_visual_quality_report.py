@@ -45,8 +45,12 @@ def _evaluation() -> dict:
         "UQ04": 4,
         "UQ05": 3,
         "UQ06": 4,
+        "UQ07": 3,
+        "UQ08": 3,
         "SQ01": 3,
         "SQ02": 3,
+        "SQ03": 3,
+        "SQ04": 3,
         "AQ01": 4,
     }
     return {
@@ -175,15 +179,27 @@ class VisualQualityReportTest(unittest.TestCase):
             source_integrity={"changes": {}, "unchanged": True},
         )
 
-        self.assertEqual(report["score"], 58.06)
+        self.assertEqual(report["score"], 55.81)
         self.assertEqual(report["scope"], "validated_game")
         self.assertEqual(report["category_scores"]["UI"], 56.25)
+        self.assertEqual(report["category_scores"]["UI Text"], 50.0)
         self.assertEqual(report["category_scores"]["Sprites & Tiles"], 50.0)
         self.assertEqual(report["category_scores"]["Sprite Animation Continuity"], 75.0)
+        self.assertEqual(report["repair_directives"][0]["category"], "visual_presentation")
+        self.assertEqual(report["repair_directives"][0]["evidence"], ["game_3s"])
         rendered = render_visual_quality_html(report)
         self.assertIn("게임 UI·스프라이트 시각 품질 평가", rendered)
         self.assertIn("captures/game_3s.png", rendered)
         self.assertIn("UI-01", rendered)
+
+    def test_rubric_includes_tile_repetition_and_placement_scale(self) -> None:
+        definitions = {item.criterion_id: item.description for item in VISUAL_QUALITY_CRITERIA}
+        self.assertIn("반복 이미지", definitions["SQ03"])
+        self.assertIn("상대 크기", definitions["SQ04"])
+        prompt = VisualQualityReviewer._prompt(_request())
+        self.assertIn("SpriteRenderer DrawMode.Tiled", prompt)
+        self.assertIn("relative visual footprint", prompt)
+        self.assertIn("visible text for clipping", prompt)
 
     def test_reviewer_requires_exact_rubric_and_known_capture_evidence(self) -> None:
         payload = _evaluation()
