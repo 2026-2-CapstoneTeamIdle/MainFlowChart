@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import io
 from collections.abc import Callable
-from typing import cast
+from functools import partial
+from typing import Any, cast
 
 from PIL import Image
 
@@ -44,6 +45,7 @@ from mainflow.image_spritesheet import (
 )
 from mainflow.nodes._common import log
 from mainflow.reference_style import (
+    USAGE_PROVIDER,
     ReferenceStyle,
     analyze_reference_style,
     reference_style_analysis_available,
@@ -119,9 +121,14 @@ def generate_image_node(
 
     # An attached reference image's art style takes priority over the selected style.
     reference_style = None
-    if reference is not None and generator.name != "placeholder":
+    style_usage = ApiUsageRecorder(manager.ensure_project(state["project_id"]), USAGE_PROVIDER)
+    if reference is None:
+        style_usage.record({"event": "not_requested", "reason": "no_reference_image"})
+    elif generator.name == "placeholder":
+        style_usage.record({"event": "provider_skipped", "reason": "placeholder_backend"})
+    else:
         reference_style = _analyze_reference_style(
-            manager, state["project_id"], reference, notes, style_analyzer
+            manager, state["project_id"], reference, notes, style_analyzer, style_usage.record
         )
     image_style = reference_style.image_style if reference_style else asset_request["image_style"]
     style_prompt = reference_style.prompt if reference_style else None
@@ -247,17 +254,19 @@ def _analyze_reference_style(
     reference: ReferenceImage,
     notes: list[str],
     analyzer: ReferenceStyleAnalyzer | None,
+    record_usage: Callable[[dict[str, Any]], None],
 ) -> ReferenceStyle | None:
     """Describe the reference image's art style, or None to keep the selected style."""
 
     if analyzer is None:
         if not reference_style_analysis_available():
+            record_usage({"event": "provider_skipped", "reason": "openai_api_key_missing"})
             notes.append("reference_style: skipped, OPENAI_API_KEY is not set")
             log(
                 "  - OPENAI_API_KEY가 없어 참고 이미지 그림체 분석을 건너뛰고 선택한 스타일을 씁니다."
             )
             return None
-        analyzer = analyze_reference_style
+        analyzer = partial(analyze_reference_style, usage_recorder=record_usage)
     try:
         style = analyzer(reference.content, reference.media_type)
     except Exception as error:  # noqa: BLE001 - 분석 실패 시 기존처럼 선택한 스타일로 생성

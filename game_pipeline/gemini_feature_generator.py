@@ -205,8 +205,14 @@ class OpenAIJsonClient:
         schema: Mapping[str, Any],
         *,
         images: Sequence[tuple[bytes, str]] = (),
+        on_usage: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> Mapping[str, Any]:
-        """Return the schema-shaped JSON answer; ``images`` are (bytes, media type) inputs."""
+        """Return the schema-shaped JSON answer; ``images`` are (bytes, media type) inputs.
+
+        ``on_usage`` receives the response's ``usage`` object as soon as a response body
+        arrives, before the answer is validated, so billed tokens are reported even when
+        the answer is later rejected.
+        """
 
         schema_fingerprint = hashlib.sha256(
             json.dumps(schema, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -272,6 +278,9 @@ class OpenAIJsonClient:
 
         try:
             response_payload = json.loads(response_body)
+            if on_usage is not None and isinstance(response_payload, dict):
+                usage = response_payload.get("usage")
+                on_usage(usage if isinstance(usage, dict) else {})
             if response_payload.get("status") == "incomplete":
                 reason = (response_payload.get("incomplete_details") or {}).get("reason")
                 raise StructuredOutputError(

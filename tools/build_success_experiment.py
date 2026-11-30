@@ -68,6 +68,15 @@ FIELDS = (
     "image_breakdown_status",
     "image_estimated_usd",
     "image_cost_status",
+    "reference_style_api_requests",
+    "reference_style_input_tokens",
+    "reference_style_cached_input_tokens",
+    "reference_style_output_tokens",
+    "reference_style_reasoning_output_tokens",
+    "reference_style_total_tokens",
+    "reference_style_usage_status",
+    "reference_style_estimated_usd",
+    "reference_style_cost_status",
     "elevenlabs_api_requests",
     "elevenlabs_sfx_character_cost",
     "elevenlabs_music_character_cost",
@@ -222,8 +231,10 @@ def summarize(rows: list[dict[str, str]], mode: str) -> dict[str, Any]:
         }
         for value_field, status_field in (
             ("image_total_tokens", "image_usage_status"),
+            ("reference_style_total_tokens", "reference_style_usage_status"),
             ("elevenlabs_character_cost", "elevenlabs_usage_status"),
             ("image_estimated_usd", "image_cost_status"),
+            ("reference_style_estimated_usd", "reference_style_cost_status"),
             ("elevenlabs_estimated_usd", "elevenlabs_cost_status"),
         ):
             values = [
@@ -345,6 +356,15 @@ def collect_provider_usage(
         "image_breakdown_status": "missing",
         "image_estimated_usd": "",
         "image_cost_status": "missing",
+        "reference_style_api_requests": 0,
+        "reference_style_input_tokens": "",
+        "reference_style_cached_input_tokens": "",
+        "reference_style_output_tokens": "",
+        "reference_style_reasoning_output_tokens": "",
+        "reference_style_total_tokens": "",
+        "reference_style_usage_status": "missing",
+        "reference_style_estimated_usd": "",
+        "reference_style_cost_status": "missing",
         "elevenlabs_api_requests": 0,
         "elevenlabs_sfx_character_cost": "",
         "elevenlabs_music_character_cost": "",
@@ -361,9 +381,13 @@ def collect_provider_usage(
         result["image_usage_status"] = "not_used"
         result["image_breakdown_status"] = "not_used"
         result["image_cost_status"] = "not_used"
+        result["reference_style_usage_status"] = "not_used"
+        result["reference_style_cost_status"] = "not_used"
         result["elevenlabs_usage_status"] = "not_used"
         result["elevenlabs_cost_status"] = "not_used"
         for field in (
+            *(f"reference_style_{name}" for name in REFERENCE_STYLE_TOKEN_FIELDS),
+            "reference_style_estimated_usd",
             "image_input_tokens",
             "image_input_text_tokens",
             "image_input_image_tokens",
@@ -459,6 +483,8 @@ def collect_provider_usage(
             result["image_estimated_usd"] = str(image_cost)
         result["image_cost_status"] = "partial_estimate" if image_cost_incomplete else "estimated"
 
+    result.update(_reference_style_usage(root / "openai_reference_style.jsonl", pricing))
+
     sound_events, sound_invalid = _read_usage_events(root / "elevenlabs.jsonl")
     sound_requests = [event for event in sound_events if "event" not in event]
     if not sound_requests and not sound_invalid:
@@ -524,6 +550,93 @@ def collect_provider_usage(
             result["elevenlabs_estimated_usd"] = str(sound_cost)
         result["elevenlabs_cost_status"] = (
             "partial_estimate" if sound_cost_incomplete else "estimated"
+        )
+    return result
+
+
+REFERENCE_STYLE_TOKEN_FIELDS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+)
+
+
+def _reference_style_usage(path: Path, pricing: dict[str, Any] | None) -> dict[str, Any]:
+    """Sum the reference image art style analysis (OpenAI text model with image input).
+
+    It is billed at text model rates, so it is kept apart from the image generation
+    totals. Cost needs ``openai_text_standard_per_million_tokens`` rates for the model in
+    the pricing snapshot (``input``, ``cached_input``, ``output``); without them the token
+    totals are still reported and the cost status is ``unpriced``. Reasoning tokens are
+    part of ``output_tokens`` and are not billed twice.
+    """
+
+    result: dict[str, Any] = {}
+    events, invalid = _read_usage_events(path)
+    requests = [event for event in events if "event" not in event]
+    if not requests and not invalid:
+        if events:
+            result["reference_style_usage_status"] = "not_used"
+            result["reference_style_cost_status"] = "not_used"
+            for field in REFERENCE_STYLE_TOKEN_FIELDS:
+                result[f"reference_style_{field}"] = 0
+            result["reference_style_estimated_usd"] = 0
+        return result
+
+    totals = dict.fromkeys(REFERENCE_STYLE_TOKEN_FIELDS, 0)
+    present = dict.fromkeys(REFERENCE_STYLE_TOKEN_FIELDS, 0)
+    incomplete = invalid
+    cost = Decimal(0)
+    cost_observed = 0
+    cost_incomplete = invalid
+    unpriced = False
+    rates = (pricing or {}).get("openai_text_standard_per_million_tokens", {})
+    result["reference_style_api_requests"] = len(requests)
+    for event in requests:
+        usage = event.get("usage")
+        if not isinstance(usage, dict) or event.get("usage_status") != "reported":
+            incomplete = True
+            cost_incomplete = True
+            continue
+        for field in REFERENCE_STYLE_TOKEN_FIELDS:
+            value = usage.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                totals[field] += value
+                present[field] += 1
+            elif field in {"input_tokens", "output_tokens", "total_tokens"}:
+                incomplete = True
+        model = re.sub(r"-20\d{2}-\d{2}-\d{2}$", "", str(event.get("model") or ""))
+        model_rates = rates.get(model) if isinstance(rates, dict) else None
+        if not isinstance(model_rates, dict):
+            unpriced = True
+            continue
+        try:
+            cached = Decimal(usage.get("cached_input_tokens", 0))
+            uncached = Decimal(usage["input_tokens"]) - cached
+            output = Decimal(usage["output_tokens"])
+            if min(cached, uncached, output) < 0:
+                raise InvalidOperation
+            cost += (
+                uncached * Decimal(str(model_rates["input"]))
+                + cached * Decimal(str(model_rates.get("cached_input", model_rates["input"])))
+                + output * Decimal(str(model_rates["output"]))
+            ) / Decimal(1_000_000)
+            cost_observed += 1
+        except (InvalidOperation, KeyError, TypeError, ValueError):
+            cost_incomplete = True
+    for field in REFERENCE_STYLE_TOKEN_FIELDS:
+        if present[field]:
+            result[f"reference_style_{field}"] = totals[field]
+    result["reference_style_usage_status"] = "partial" if incomplete else "complete"
+    if cost_observed:
+        result["reference_style_estimated_usd"] = str(cost)
+    if unpriced and not cost_observed:
+        result["reference_style_cost_status"] = "unpriced"
+    else:
+        result["reference_style_cost_status"] = (
+            "partial_estimate" if cost_incomplete or unpriced else "estimated"
         )
     return result
 

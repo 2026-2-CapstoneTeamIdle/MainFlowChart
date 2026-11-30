@@ -9,19 +9,26 @@ on the pixel art post-processing and Unity's point filtering.
 
 The analysis is best effort: without ``OPENAI_API_KEY`` or when the request fails the
 caller falls back to the selected image style, as before this feature.
+
+Every analysis request is appended to the project's API usage ledger
+``validation/api_usage/openai_reference_style.jsonl`` (status and token usage, never the
+image or prompt), separately from ``openai_image.jsonl`` because it is billed at text
+model rates, so experiment reports count its requests, tokens and cost.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from mainflow.contracts import ImageStyle
 
 REFERENCE_STYLE_NODE = "reference_style"
+USAGE_PROVIDER = "openai_reference_style"
+UsageRecorder = Callable[[dict[str, Any]], None]
 
 REFERENCE_STYLE_PROMPT = (
     "You are an art director preparing a style guide for a 2D game. Look at the attached "
@@ -57,6 +64,7 @@ class VisionJsonClient(Protocol):
         schema: Mapping[str, Any],
         *,
         images: Sequence[tuple[bytes, str]] = (),
+        on_usage: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> Mapping[str, Any]: ...
 
 
@@ -114,22 +122,70 @@ def parse_reference_style(payload: Mapping[str, Any]) -> ReferenceStyle:
     )
 
 
+def normalize_usage(usage: Mapping[str, Any]) -> dict[str, int]:
+    """Flatten a Responses API ``usage`` object into the ledger's token fields."""
+
+    input_details = usage.get("input_tokens_details") or {}
+    output_details = usage.get("output_tokens_details") or {}
+    fields = {
+        "input_tokens": usage.get("input_tokens"),
+        "cached_input_tokens": input_details.get("cached_tokens", 0),
+        "output_tokens": usage.get("output_tokens"),
+        "reasoning_output_tokens": output_details.get("reasoning_tokens", 0),
+        "total_tokens": usage.get("total_tokens"),
+    }
+    return {
+        name: value
+        for name, value in fields.items()
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    }
+
+
 def analyze_reference_style(
     content: bytes,
     media_type: str,
     client: VisionJsonClient | None = None,
+    usage_recorder: UsageRecorder | None = None,
 ) -> ReferenceStyle:
-    """Ask a vision model for the reference image's art style."""
+    """Ask a vision model for the reference image's art style.
+
+    ``usage_recorder`` receives one ledger event per request, also when it fails.
+    """
 
     if client is None:
         from game_pipeline.gemini_feature_generator import OpenAIJsonClient
 
         client = OpenAIJsonClient.from_environment(node_name=REFERENCE_STYLE_NODE)
-    response = client.generate_json(
-        REFERENCE_STYLE_PROMPT,
-        REFERENCE_STYLE_SCHEMA,
-        images=((content, media_type),),
-    )
+    reported: dict[str, Any] = {}
+    event: dict[str, Any] = {
+        "provider": USAGE_PROVIDER,
+        "endpoint": "responses",
+        "model": str(getattr(client, "model", "")),
+    }
+
+    def finish(status: str, **extra: Any) -> None:
+        if usage_recorder is None:
+            return
+        usage = normalize_usage(reported) if reported else {}
+        event.update(
+            status=status,
+            usage_status="reported" if "total_tokens" in usage else "unknown",
+            **({"usage": usage} if usage else {}),
+            **extra,
+        )
+        usage_recorder(event)
+
+    try:
+        response = client.generate_json(
+            REFERENCE_STYLE_PROMPT,
+            REFERENCE_STYLE_SCHEMA,
+            images=((content, media_type),),
+            on_usage=reported.update,
+        )
+    except Exception as error:
+        finish("error", error_type=type(error).__name__)
+        raise
+    finish("success")
     return parse_reference_style(response)
 
 

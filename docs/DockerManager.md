@@ -86,6 +86,10 @@ docker compose run --rm mainflow `
     말라고 명시한다.
   - 키가 없거나 분석이 실패하면 draft `notes`에 사유를 남기고 선택한 스타일로 생성한다. placeholder
     백엔드에서는 분석하지 않는다.
+  - 분석 요청의 상태와 토큰 사용량은 `validation/api_usage/openai_reference_style.jsonl`에 기록한다. 이미지
+    생성(`openai_image.jsonl`)과 요금 체계가 달라 따로 두며, `tools/build_success_experiment.py`가
+    `reference_style_*` 항목으로 집계한다. 비용은 요금표의 `openai_text_standard_per_million_tokens`에
+    해당 모델 요금이 있을 때만 계산하고, 없으면 `unpriced`로 표시한다.
 - 결과가 안전 필터에 차단되면 프롬프트를 바꿔 최대 3회 시도하고, 실패는 draft `notes`에 남긴다.
 
 에셋 종류(스프라이트, 초상화, UI, 타일셋, 일러스트, 배경), 크기와 투명 배경 여부는 게임 설계가

@@ -469,3 +469,101 @@ def test_player_build_requires_success_marker_and_executable() -> None:
         classify_player_build(1, "No valid Unity Editor license", False) == "infrastructure_error"
     )
     assert classify_player_build(0, "", False, timed_out=True) == "timed_out"
+
+
+def _write_reference_style_ledger(project, *events) -> None:
+    usage_root = project / "validation" / "api_usage"
+    usage_root.mkdir(parents=True, exist_ok=True)
+    (usage_root / "openai_reference_style.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events), encoding="utf-8"
+    )
+
+
+def test_reference_style_analysis_is_counted_apart_from_image_generation(tmp_path) -> None:
+    project = tmp_path / "project"
+    _write_reference_style_ledger(
+        project,
+        {
+            "provider": "openai_reference_style",
+            "model": "gpt-6.1-terra",
+            "status": "success",
+            "usage_status": "reported",
+            "usage": {
+                "input_tokens": 1200,
+                "cached_input_tokens": 200,
+                "output_tokens": 300,
+                "reasoning_output_tokens": 120,
+                "total_tokens": 1500,
+            },
+        },
+    )
+    pricing = {
+        "openai_text_standard_per_million_tokens": {
+            "gpt-6.1-terra": {"input": "2.00", "cached_input": "0.50", "output": "8.00"}
+        }
+    }
+
+    priced = collect_provider_usage(project, pricing=pricing)
+    unpriced = collect_provider_usage(project, pricing=json.loads(DEFAULT_PRICING.read_text()))
+
+    assert priced["reference_style_api_requests"] == 1
+    assert priced["reference_style_total_tokens"] == 1500
+    assert priced["reference_style_cached_input_tokens"] == 200
+    assert priced["reference_style_usage_status"] == "complete"
+    # 1000 uncached * 2.00 + 200 cached * 0.50 + 300 output * 8.00, per million tokens.
+    assert priced["reference_style_estimated_usd"] == "0.0045"
+    assert priced["reference_style_cost_status"] == "estimated"
+    assert unpriced["reference_style_total_tokens"] == 1500
+    assert unpriced["reference_style_estimated_usd"] == ""
+    assert unpriced["reference_style_cost_status"] == "unpriced"
+    # Image generation totals are not mixed with the text model analysis.
+    assert priced["image_api_requests"] == 0
+    assert priced["image_usage_status"] == "missing"
+
+
+def test_failed_reference_style_request_still_counts(tmp_path) -> None:
+    project = tmp_path / "project"
+    _write_reference_style_ledger(
+        project, {"status": "error", "usage_status": "unknown", "error_type": "RuntimeError"}
+    )
+
+    result = collect_provider_usage(project)
+
+    assert result["reference_style_api_requests"] == 1
+    assert result["reference_style_usage_status"] == "partial"
+    assert result["reference_style_total_tokens"] == ""
+
+
+def test_reference_style_markers_mean_not_used(tmp_path) -> None:
+    project = tmp_path / "project"
+    _write_reference_style_ledger(
+        project, {"event": "not_requested", "reason": "no_reference_image"}
+    )
+
+    result = collect_provider_usage(project)
+    skipped = collect_provider_usage(None, assets_skipped=True)
+    missing = collect_provider_usage(tmp_path / "old_project_without_ledger")
+
+    assert result["reference_style_usage_status"] == "not_used"
+    assert result["reference_style_total_tokens"] == 0
+    assert result["reference_style_estimated_usd"] == 0
+    assert skipped["reference_style_usage_status"] == "not_used"
+    assert skipped["reference_style_total_tokens"] == 0
+    assert missing["reference_style_usage_status"] == "missing"
+
+
+def test_summary_reports_reference_style_usage(tmp_path) -> None:
+    rows = [
+        {
+            "request": "r",
+            "reference_style_total_tokens": "1500",
+            "reference_style_usage_status": "complete",
+            "reference_style_estimated_usd": "0.0045",
+            "reference_style_cost_status": "estimated",
+        }
+    ]
+
+    summary = summarize(rows, "full")
+
+    assert summary["overall"]["reference_style_total_tokens"]["measured"] == 1
+    assert summary["overall"]["reference_style_estimated_usd"]["mean"] == 0.0045

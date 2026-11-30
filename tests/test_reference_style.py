@@ -93,6 +93,76 @@ class ReferenceStyleParsingTest(unittest.TestCase):
         self.assertEqual(style.description, "ink sketch")
 
 
+RESPONSES_USAGE = {
+    "input_tokens": 900,
+    "input_tokens_details": {"cached_tokens": 100},
+    "output_tokens": 250,
+    "output_tokens_details": {"reasoning_tokens": 80},
+    "total_tokens": 1150,
+}
+
+
+class ReferenceStyleUsageTest(unittest.TestCase):
+    def _client(self, response=None, error=None, usage=None):
+        def generate_json(prompt, schema, *, images=(), on_usage=None):
+            if usage is not None and on_usage is not None:
+                on_usage(usage)
+            if error is not None:
+                raise error
+            return response
+
+        client = MagicMock()
+        client.model = "gpt-6.1-terra"
+        client.generate_json.side_effect = generate_json
+        return client
+
+    def test_successful_analysis_records_token_usage(self) -> None:
+        events: list[dict] = []
+        client = self._client(
+            {"style_description": "ink", "pixel_art": False, "palette": []}, usage=RESPONSES_USAGE
+        )
+
+        analyze_reference_style(b"png", "image/png", client, events.append)
+
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertNotIn("event", event)
+        self.assertEqual(event["provider"], "openai_reference_style")
+        self.assertEqual(event["model"], "gpt-6.1-terra")
+        self.assertEqual(event["status"], "success")
+        self.assertEqual(event["usage_status"], "reported")
+        self.assertEqual(
+            event["usage"],
+            {
+                "input_tokens": 900,
+                "cached_input_tokens": 100,
+                "output_tokens": 250,
+                "reasoning_output_tokens": 80,
+                "total_tokens": 1150,
+            },
+        )
+
+    def test_rejected_answer_still_records_the_billed_tokens(self) -> None:
+        events: list[dict] = []
+        client = self._client(error=ValueError("bad answer"), usage=RESPONSES_USAGE)
+
+        with self.assertRaises(ValueError):
+            analyze_reference_style(b"png", "image/png", client, events.append)
+
+        self.assertEqual(events[0]["status"], "error")
+        self.assertEqual(events[0]["usage"]["total_tokens"], 1150)
+
+    def test_request_without_a_response_is_recorded_as_unknown_usage(self) -> None:
+        events: list[dict] = []
+        client = self._client(error=RuntimeError("network"))
+
+        with self.assertRaises(RuntimeError):
+            analyze_reference_style(b"png", "image/png", client, events.append)
+
+        self.assertEqual(events[0]["usage_status"], "unknown")
+        self.assertNotIn("usage", events[0])
+
+
 class OpenAIJsonClientImageTest(unittest.TestCase):
     def _send(self, **kwargs) -> dict:
         response = MagicMock()
@@ -105,6 +175,7 @@ class OpenAIJsonClientImageTest(unittest.TestCase):
                         "content": [{"type": "output_text", "text": json.dumps({"ok": True})}],
                     }
                 ],
+                "usage": {"total_tokens": 42},
             }
         ).encode("utf-8")
         context = MagicMock()
@@ -139,6 +210,13 @@ class OpenAIJsonClientImageTest(unittest.TestCase):
         payload = self._send()
 
         self.assertIsInstance(payload["input"][0]["content"], str)
+
+    def test_usage_is_reported_to_the_caller(self) -> None:
+        received: list[dict] = []
+
+        self._send(on_usage=received.append)
+
+        self.assertEqual(received, [{"total_tokens": 42}])
 
 
 class ReferencePromptTest(unittest.TestCase):
@@ -243,6 +321,31 @@ class ReferenceStyleNodeTest(unittest.TestCase):
 
         self.assertEqual(draft["effective_image_style"], "Anime")
         self.assertTrue(any("OPENAI_API_KEY" in note for note in draft["notes"]))
+        self.assertEqual(
+            self._ledger(), [{"event": "provider_skipped", "reason": "openai_api_key_missing"}]
+        )
+
+    def test_runs_without_a_reference_image_record_that_none_was_requested(self) -> None:
+        self.project_id = self.manager.create_project()
+        self.state = write_image_inputs(
+            self.manager, self.project_id, image_asset_request(image_style="Anime")
+        )
+
+        self._run()
+
+        self.assertEqual(
+            self._ledger(), [{"event": "not_requested", "reason": "no_reference_image"}]
+        )
+
+    def _ledger(self) -> list[dict]:
+        path = (
+            self.manager.ensure_project(self.project_id)
+            / "validation/api_usage/openai_reference_style.jsonl"
+        )
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [
+            {key: value for key, value in event.items() if key != "recorded_at"} for event in events
+        ]
 
 
 class AppliedStyleTest(unittest.TestCase):
