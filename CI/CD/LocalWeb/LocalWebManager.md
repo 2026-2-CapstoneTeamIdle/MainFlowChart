@@ -1,6 +1,6 @@
 # Local Web Manager
 
-버전: **1.5.1**
+버전: **1.6.0**
 
 `CI/CD/LocalWeb`은 MainFlowChart를 `http://127.0.0.1:8000`에서 설정하고 실행하는 로컬
 전용 웹 서비스다. 메인 LangGraph의 Edge는 바꾸지 않으며, 웹 계층이 Feature 승인 단계를
@@ -9,9 +9,10 @@
 ## 제공 기능
 
 - 실제 프로젝트 역할별 AI Provider/Model 선택
-- Docker 내부 Codex CLI 설치, 브라우저 Device Code 로그인 및 웹 로그아웃
-- Docker `codex-auth` 전용 볼륨을 통한 Codex 로그인 유지
+- Docker 내부 Codex CLI, Claude Code, Gemini CLI 설치와 웹 로그인/로그아웃
+- `codex-auth`, `claude-auth`, `gemini-auth` 전용 볼륨을 통한 서비스별 로그인 격리
 - Docker 내부 Unity `6000.0.71f1` Editor, WebGL Build Support 및 가상 디스플레이
+- 웹에서 Unity 계정 로그인 및 Personal/구독 라이선스 활성화
 - Docker `unity-license` 전용 볼륨을 통한 Unity 라이선스 유지
 - AI 모델 설정 영역 기본 접힘 및 토글 표시
 - LocalAI 등록 모델 목록 선택
@@ -128,7 +129,7 @@ docker compose -f "CI/CD/LocalWeb/compose.yaml" up --build
 LocalAI Compose와 함께 같은 Docker 네트워크에서 실행할 때는 서비스 주소에 맞춰
 `http://Local-AIModel:8080/v1`을 사용할 수 있다.
 
-### Docker Codex 로그인
+### Docker AI CLI 로그인
 
 LocalWeb 이미지는 `@openai/codex`를 포함한다. 웹을 처음 열면 상단 `Codex 연결` 영역에서
 설치와 로그인 상태를 확인한다.
@@ -163,6 +164,50 @@ docker compose -f "CI/CD/LocalWeb/compose.yaml" exec local-web codex login statu
 docker compose -f "CI/CD/LocalWeb/compose.yaml" exec local-web codex logout
 ```
 
+Claude Code는 상단 `Claude Code` 카드의 `브라우저로 로그인`을 누른다. 필요하면
+인증 페이지가 반환한 코드를 카드의 입력칸에 넣는다. 인증 정보는
+`main-flow-chart-claude-auth` Volume의 `/home/mainflow/.claude` 아래에만 유지된다.
+
+Gemini CLI는 Docker의 동적 localhost callback을 호스트 브라우저에 노출하지 않는다.
+대신 공식 `NO_BROWSER=true` 수동 OAuth 방식을 사용한다.
+
+1. `Google로 로그인`을 누른다.
+2. `로그인 페이지 열기`에서 Google 인증을 완료한다.
+3. Google이 표시한 인증 코드를 LocalWeb 입력칸에 넣고 `코드 전송`을 누른다.
+4. 인증 캐시는 `main-flow-chart-gemini-auth` Volume의 `/home/mainflow/.gemini`에 저장된다.
+
+`로그인 캐시 있음`은 OAuth 파일이 저장되었다는 뜻이며, 계정 인증이 현재도 유효하다는
+판정은 아니다. 인증이 취소되었거나 CLI 실행 시 만료 오류가 나오면 웹에서 로그아웃한 뒤
+다시 로그인한다.
+
+Gemini API Key를 저장하는 기존 `API 인증 정보`와 Google 계정 로그인은 다른
+인증 경로다. CLI 로그인 프로세스에는 주변 `GEMINI_API_KEY`를 전달하지 않아
+선택한 인증 방식이 암묵적으로 바뀌지 않게 한다.
+
+### Unity 로그인과 라이선스 활성화
+
+LocalWeb Docker는 Unity Editor를 포함하지만 계정 로그인과 Editor 라이선스는 별도다.
+`Generate` 또는 `test-Generate`를 누르기 전에 웹의 `Unity Editor 라이선스 준비`에서
+다음 순서로 진행한다.
+
+1. `Unity 로그인`을 누르고 표시된 Unity 인증 페이지를 연다.
+2. Unity ID로 인증을 완료해 상태를 `활성화 필요`로 바꾼다.
+3. 유료/조직 entitlement가 있으면 `구독/조직 라이선스 활성화`를 누른다.
+4. Personal을 쓰면 약관과 자격 조건을 직접 확인하고 동의 체크 후 `Personal 활성화`를 누른다.
+5. `활성화 완료`가 표시된 뒤에만 게임 생성을 시작한다.
+
+Unity 로그인과 라이선스 활성화가 모두 완료되면 메인 화면의 준비 카드가 사라진다.
+이후에는 왼쪽 아래 `설정`을 열어 같은 Unity 카드에서 로그인 및 라이선스 상태를
+확인한다. 로그인 세션 또는 라이선스가 없어지면 준비 카드가 메인 화면에 다시 표시된다.
+
+Unity 설정 파일은 `unity-config`, 라이선스는 `unity-license` Volume에 저장된다.
+Unity CLI 로그인은 컨테이너의 Linux 키링을 사용하므로 컨테이너를 다시 만든 뒤에는
+웹에서 로그인 상태를 확인하고, 세션이 사라졌다면 다시 로그인한다.
+`docker compose down -v`는 설정과 라이선스 Volume까지 삭제한다.
+
+> Unity 계정 `로그아웃`은 현재 활성화된 라이선스 석을 자동으로 반환하지 않는다.
+> 석 반환은 Unity 라이선스 관리 절차로 별도 처리해야 한다.
+
 Device Code 기능을 사용할 수 없는 계정에서는 컨테이너 터미널에서 로그인 절차를 실행할 수
 있지만, 인증 결과는 동일한 `codex-auth` Volume에 저장해야 한다.
 
@@ -196,7 +241,17 @@ main-flow-chart-unity-license
 Unity Personal을 사용하는 개인 개발 환경에서는 컨테이너를 시작한 다음 로그인과 라이선스
 활성화를 한 번 수행한다. `unity auth login`이 출력한 주소를 호스트 브라우저에서 열어
 로그인을 완료한다. 컨테이너에는 OS Secret Service가 없으므로 파일 기반 저장 옵션이
-필요하다. 인증 파일은 `unity-config` 전용 Volume에만 보존된다.
+필요하다. 인증 파일은 `unity-config` 전용 Volume에만 보존된다. Unity CLI의 인증
+중개 프로세스가 쓰는 `/home/mainflow/.unity/run`은 컨테이너의 `mainflow` 사용자에게
+소유권을 부여한다. 이 디렉터리가 root 소유이면 로그인 완료 뒤 인증 정보 저장이 실패한다.
+Docker 기본 seccomp 정책은 Linux 키링 호출을 차단하므로 `unity-keyring-seccomp.json`을
+LocalWeb 컨테이너에 적용한다. 이 파일은 [Docker 29.8.0 기본 정책](https://github.com/moby/moby/blob/docker-v29.8.0/vendor/github.com/moby/profiles/seccomp/default.json)에
+`add_key`, `keyctl`, `request_key`만 허용한 것이다. Docker Engine 버전을 올릴 때는
+해당 버전의 기본 정책을 기준으로 다시 생성해야 한다. Linux 키링은 컨테이너별로
+격리되지 않으므로 이 설정은 신뢰할 수 있는 로컬 개발 환경에서만 사용한다.
+브라우저에서 `Allow`를 누른 뒤
+웹의 상태가 `로그인 완료`로 바뀌는지 확인한다. 라이선스만 활성 상태이고 계정 세션이
+로그아웃 상태라면 로그인은 완료된 것이 아니다. 실패 시 오류 문구가 웹에 표시된다.
 
 ```powershell
 docker compose -f "CI/CD/LocalWeb/compose.yaml" exec local-web `
@@ -344,6 +399,10 @@ Reject할 때마다 피드백 기록과 분석 근거를 보존하기 위해 새
 | GET | `/api/codex/auth` | Docker 내부 Codex CLI 설치·로그인 상태 |
 | POST | `/api/codex/auth/device` | 메모리에서 Device Code 로그인 시작 |
 | POST | `/api/codex/auth/logout` | Docker 인증 Volume에서 Codex 자격 증명 제거 |
+| GET/POST | `/api/claude/auth[...]` | Claude Code 상태, 로그인, 코드 전송, 로그아웃 |
+| GET/POST | `/api/gemini/auth[...]` | Gemini CLI 상태, 수동 OAuth, 코드 전송, 로그아웃 |
+| GET/POST | `/api/unity/auth[...]` | Unity 인증 상태, 브라우저 로그인, 로그아웃 |
+| POST | `/api/unity/license/activate` | Personal 또는 entitlement 라이선스 활성화 |
 | GET | `/api/config/models` | 역할/모델과 키 등록 여부 조회 |
 | PUT | `/api/config/models` | 역할/모델과 새 키 저장 |
 | POST | `/api/jobs` | Feature 분석 작업 시작 |

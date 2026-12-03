@@ -2,7 +2,7 @@
 :root { color-scheme: light; color: #191919; background: #f6f5f0; }
 body { --paper: #fffef9; --ink: #191919; --muted: #5c5c58; --accent: #191919; background: radial-gradient(#24242420 .7px, transparent .8px) 0 0 / 6px 6px, #f6f5f0; color: var(--ink); }
 body.dark-mode { --paper: #222220; --ink: #eeeede; --muted: #c2c2b6; --accent: #111; color-scheme: dark; background: radial-gradient(#fff2 .7px, transparent .8px) 0 0 / 6px 6px, #151514; }
-body.dark-mode :is(input, select, textarea, .agent-settings, .agent-fast-toggle, .credential-box, .model-card, .codex-device-details, .phase-badge, .key-state, .secondary-button, .danger-button, .connection-tabs button, .feature-card__toggle, .checklist-item, .project-sidebar button.selected, .chat-composer textarea) { background: #30302c; color: var(--ink); }
+body.dark-mode :is(input, select, textarea, .agent-settings, .agent-fast-toggle, .credential-box, .model-card, .auth-details, .phase-badge, .key-state, .secondary-button, .danger-button, .connection-tabs button, .feature-card__toggle, .checklist-item, .project-sidebar button.selected, .chat-composer textarea) { background: #30302c; color: var(--ink); }
 body.dark-mode #new-conversation, body.dark-mode .primary-button { background: #eeeede; color: #181818; }
 [hidden] { display: none !important; }
 * { scrollbar-color: #111111 #eeeeea; scrollbar-width: auto; }
@@ -72,7 +72,7 @@ body.dark-mode .project-row.selected .project-row__status { color: #454540; }
 .hero-logo { display: none; }
 .server-state { position: static; border: 0; padding: 4px; background: transparent; color: var(--muted); font-size: 12px; }
 .status-dot { background: var(--ink); box-shadow: none; }
-.panel, .codex-auth-panel { border: 2px solid var(--ink); border-radius: 3px; background: var(--paper); box-shadow: 5px 5px 0 var(--ink); padding: 26px; margin-top: 22px; }
+.panel { border: 2px solid var(--ink); border-radius: 3px; background: var(--paper); box-shadow: 5px 5px 0 var(--ink); padding: 26px; margin-top: 22px; }
 h2 { font-size: 21px; letter-spacing: -.5px; }
 .section-label { color: var(--muted); font: 700 10px monospace; letter-spacing: 1.5px; }
 .request-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -96,7 +96,7 @@ select:focus, input:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .primary-button, .test-button, .preview-button { background: var(--accent); color: white; border: 2px solid var(--ink); border-radius: 2px; box-shadow: 3px 3px 0 #999; }
 .secondary-button, .danger-button, .link-button { background: #eeede7; color: var(--ink); border: 1.5px solid var(--ink); border-radius: 2px; }
 .phase-badge, .key-state { border-color: #777; color: var(--ink); border-radius: 2px; background: #f0efe9; }
-.agent-settings, .agent-fast-toggle, .credential-box, .model-card, .codex-device-details { background: #f2f1eb; border-color: #aaa; border-radius: 2px; }
+.agent-settings, .agent-fast-toggle, .credential-box, .model-card, .auth-details { background: #f2f1eb; border-color: #aaa; border-radius: 2px; }
 .agent-settings legend, .agent-fast-toggle strong, .agent-fast-toggle small, .model-card__heading span, code { color: var(--ink); }
 .workflow-log, .codex-auth-output { background: #212121; color: #f5f5ed; border-radius: 2px; }
 .conversation-activity { margin-top: 28px; padding: 24px; border: 0; background: #fff; color: #111; box-shadow: none; border-radius: 4px; }
@@ -194,7 +194,7 @@ body .settings-switch input[type="checkbox"]:checked { background: var(--ink); }
 body .settings-switch input[type="checkbox"]:checked::after { background: var(--paper); transform: translateX(18px); }
 body .settings-switch input[type="checkbox"]:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
 .chick-lane[hidden] { display: none; }
-.connection-tabs { display: flex; gap: 10px; }
+.connection-tabs { display: flex; flex-wrap: wrap; gap: 10px; }
 .connection-tabs [aria-selected=true] { background: var(--accent); color: white; box-shadow: 3px 3px 0 #999; }
 .toast { background: #191919; color: #fff; border-color: #fff; }
 .feature-card, .feature-card--working, .feature-card--retrying, .feature-card--passed, .feature-card--failed, .checklist-item, .feature-decision, .game-assembly, .game-assembly--failed { background: var(--paper); border-color: var(--ink); border-radius: 3px; }

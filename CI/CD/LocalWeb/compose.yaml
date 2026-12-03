@@ -8,6 +8,8 @@ services:
       dockerfile: CI/CD/LocalWeb/Dockerfile
       args:
         CODEX_CLI_VERSION: ${CODEX_CLI_VERSION:-0.167.2}
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-2.1.332}
+        GEMINI_CLI_VERSION: ${GEMINI_CLI_VERSION:-0.71.1}
         UNITY_EDITOR_IMAGE: ${UNITY_EDITOR_IMAGE:-unityci/editor:ubuntu-6000.0.71f1-webgl-3}
     image: main-flow-chart-local-web:local
     environment:
@@ -24,12 +26,17 @@ services:
       MAINFLOW_GEMINI_MAX_OUTPUT_TOKENS: ${MAINFLOW_GEMINI_MAX_OUTPUT_TOKENS:-8192}
       MAINFLOW_WORKSPACE: /app/workspace
       MAINFLOW_CODEX_CLI_PATH: /usr/local/bin/codex
+      MAINFLOW_CLAUDE_CLI_PATH: /usr/local/bin/claude
+      MAINFLOW_GEMINI_CLI_PATH: /usr/local/bin/gemini
       # Docker is already the external sandbox. Codex's nested bubblewrap cannot create a
       # namespace under Docker Desktop's default security profile.
       MAINFLOW_CODEX_DOCKER_BYPASS_SANDBOX: "1"
       MAINFLOW_DOCKER_LOCALWEB: "1"
+      MAINFLOW_REQUIRE_UNITY_LICENSE: "1"
       MAINFLOW_HOST_WORKSPACE: ${MAINFLOW_HOST_WORKSPACE:-}
       CODEX_HOME: /home/mainflow/.codex
+      CLAUDE_CONFIG_DIR: /home/mainflow/.claude
+      GEMINI_CLI_HOME: /home/mainflow
       UNITY_EDITOR_PATH: /opt/unity/Editor/Unity
       UNITY_CLI_HOME: /opt/unity-cli
       UNITY_NO_CONSENT_PROMPT: "1"
@@ -37,6 +44,8 @@ services:
       HOME: /home/mainflow
       PYTHONUNBUFFERED: "1"
     shm_size: "2gb"
+    security_opt:
+      - seccomp=./unity-keyring-seccomp.json
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -46,6 +55,12 @@ services:
       - type: volume
         source: codex-auth
         target: /home/mainflow/.codex
+      - type: volume
+        source: claude-auth
+        target: /home/mainflow/.claude
+      - type: volume
+        source: gemini-auth
+        target: /home/mainflow/.gemini
       - type: volume
         source: unity-license
         target: /home/mainflow/.local/share/unity3d
@@ -59,6 +74,10 @@ services:
 volumes:
   codex-auth:
     name: main-flow-chart-codex-auth
+  claude-auth:
+    name: main-flow-chart-claude-auth
+  gemini-auth:
+    name: main-flow-chart-gemini-auth
   unity-license:
     name: main-flow-chart-unity-license
   unity-config:
