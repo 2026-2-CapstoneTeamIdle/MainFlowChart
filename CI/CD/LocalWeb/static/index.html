@@ -6,7 +6,7 @@
     <title>Team Idle · Game Workflow</title>
     <link rel="icon" type="image/png" href="/static/assets/favicon.png?v=20261127" />
     <link rel="stylesheet" href="/static/styles.css" />
-    <script src="/static/app.js?v=20261203-fast-track" defer></script>
+    <script src="/static/app.js?v=20261203-unity-settings" defer></script>
     <link rel="stylesheet" href="/static/conversation.css?v=20261202-generation-error-dialog" />
     <script src="/static/conversation.js?v=20261201-revision-images" defer></script>
     <script src="/static/sidebar-chick.js?v=20261127-toggle" defer></script>
@@ -112,9 +112,9 @@
         </p>
       </section>
 
-      <section id="unity-auth-panel" class="panel unity-auth-panel" aria-labelledby="unity-auth-heading">
+      <section id="unity-auth-panel" class="panel unity-auth-panel" aria-labelledby="unity-auth-heading" hidden>
         <div class="panel-heading">
-          <div><p class="section-label">UNITY BEFORE GENERATION</p><h2 id="unity-auth-heading">Unity Editor 라이선스 준비</h2></div>
+          <div><p class="section-label">UNITY IN DOCKER</p><h2 id="unity-auth-heading">Unity Editor 라이선스 준비</h2></div>
           <span id="unity-auth-state" class="phase-badge">확인 중</span>
         </div>
         <p id="unity-auth-message" class="section-help">Docker 내부 Unity 계정과 라이선스를 확인하고 있습니다.</p>
@@ -400,6 +400,7 @@
         <button id="gemini-tab" role="tab" aria-selected="false" aria-controls="gemini-auth-panel" type="button">Gemini 연결</button>
       </div>
       <div id="connection-settings"></div>
+      <div id="unity-settings-slot"></div>
       <div id="ai-settings"></div>
     </dialog>
   </body>

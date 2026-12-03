@@ -196,12 +196,14 @@ LocalWeb Docker는 Unity Editor를 포함하지만 계정 로그인과 Editor �
 4. Personal을 쓰면 약관과 자격 조건을 직접 확인하고 동의 체크 후 `Personal 활성화`를 누른다.
 5. `활성화 완료`가 표시된 뒤에만 게임 생성을 시작한다.
 
-인증 세션은 `unity-config`, 라이선스는 `unity-license` Volume에 저장되어 컨테이너를
-다시 만들어도 유지된다. `docker compose down -v`는 이 Volume들을 삭제하므로 다시
-로그인하고 활성화해야 한다.
-컨테이너에 OS Keyring이 없어 Unity CLI의 `--insecure-storage`를 사용하지만, 세션
-파일은 호스트 폴더나 Workspace가 아닌 `unity-config` 전용 Volume에만 있고 웹 API로
-그 내용을 반환하지 않는다.
+Unity 로그인과 라이선스 활성화가 모두 완료되면 메인 화면의 준비 카드가 사라진다.
+이후에는 왼쪽 아래 `설정`을 열어 같은 Unity 카드에서 로그인 및 라이선스 상태를
+확인한다. 로그인 세션 또는 라이선스가 없어지면 준비 카드가 메인 화면에 다시 표시된다.
+
+Unity 설정 파일은 `unity-config`, 라이선스는 `unity-license` Volume에 저장된다.
+Unity CLI 로그인은 컨테이너의 Linux 키링을 사용하므로 컨테이너를 다시 만든 뒤에는
+웹에서 로그인 상태를 확인하고, 세션이 사라졌다면 다시 로그인한다.
+`docker compose down -v`는 설정과 라이선스 Volume까지 삭제한다.
 
 > Unity 계정 `로그아웃`은 현재 활성화된 라이선스 석을 자동으로 반환하지 않는다.
 > 석 반환은 Unity 라이선스 관리 절차로 별도 처리해야 한다.

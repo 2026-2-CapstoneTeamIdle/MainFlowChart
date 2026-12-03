@@ -85,6 +85,10 @@ const geminiCodeRow = document.querySelector("#gemini-code-row");
 const geminiAuthCode = document.querySelector("#gemini-auth-code");
 const geminiCodeButton = document.querySelector("#gemini-code-button");
 const unityAuthPanel = document.querySelector("#unity-auth-panel");
+const unityAuthHeading = document.querySelector("#unity-auth-heading");
+const unitySettingsSlot = document.querySelector("#unity-settings-slot");
+const unityMainMarker = document.createComment("Unity setup position on main page");
+unityAuthPanel.before(unityMainMarker);
 const unityAuthState = document.querySelector("#unity-auth-state");
 const unityAuthMessage = document.querySelector("#unity-auth-message");
 const unityLoginButton = document.querySelector("#unity-login-button");
@@ -705,8 +709,20 @@ async function logoutExternal(provider) {
   }
 }
 
+function placeUnityAuthPanel(ready) {
+  if (ready) {
+    if (unityAuthPanel.parentNode !== unitySettingsSlot) unitySettingsSlot.append(unityAuthPanel);
+  } else if (unityAuthPanel.parentNode !== unityMainMarker.parentNode) {
+    unityMainMarker.after(unityAuthPanel);
+  }
+  unityAuthPanel.hidden = false;
+}
+
 function renderUnityAuth(payload) {
   unityLicenseActive = Boolean(payload.license_active);
+  const ready = Boolean(payload.authenticated && payload.license_active);
+  placeUnityAuthPanel(ready);
+  unityAuthHeading.textContent = ready ? "Unity Editor 상태" : "Unity Editor 라이선스 준비";
   const labels = {
     licensed: "활성화 완료", activation_required: "활성화 필요", pending: "로그인 대기",
     signed_out: "로그인 필요", failed: "확인 실패", unavailable: "CLI 없음",
@@ -735,6 +751,8 @@ async function refreshUnityAuth() {
     renderUnityAuth(await api("/api/unity/auth"));
   } catch (error) {
     unityLicenseActive = false;
+    placeUnityAuthPanel(false);
+    unityAuthHeading.textContent = "Unity Editor 라이선스 준비";
     unityAuthState.textContent = "확인 실패";
     unityAuthState.className = "phase-badge phase-badge--error";
     unityAuthMessage.textContent = error.message;
