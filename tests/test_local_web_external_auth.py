@@ -54,6 +54,12 @@ class ClaudeAuthManagerTests(unittest.TestCase):
 
 
 class GeminiAuthManagerTests(unittest.TestCase):
+    def test_auth_url_is_rejected_instead_of_sent_as_code(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = external_auth.GeminiAuthManager("gemini", directory)
+            with self.assertRaisesRegex(ValueError, "인증 코드만"):
+                manager.submit_code("https://codeassist.google.com/authcode?code=4/example")
+
     def test_rejected_code_replaces_stale_login_link(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = external_auth.GeminiAuthManager("gemini", directory)
@@ -92,6 +98,27 @@ class GeminiAuthManagerTests(unittest.TestCase):
 
             killpg.assert_called_once_with(1234, external_auth.signal.SIGTERM)
             self.assertIn("invalid_grant", manager._last_error)
+
+    def test_long_terminal_echo_does_not_hide_code_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = external_auth.GeminiAuthManager("gemini", directory)
+            manager._record_gemini_output(
+                "Enter the authorization code: 4/"
+                + "A" * 1200
+                + "\r\nFailed to authenticate with authorization code:invalid_grant"
+            )
+            self.assertIn("invalid_grant", manager._last_error)
+            self.assertIsNone(manager._pending_snapshot()["auth_url"])
+
+    def test_generic_cli_retry_message_stops_login(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = external_auth.GeminiAuthManager("gemini", directory)
+            manager._process = Mock(pid=4321)
+            manager._process.poll.return_value = None
+            with patch.object(external_auth.os, "killpg", create=True) as killpg:
+                manager._record_gemini_output("Failed to authenticate with user code. Retrying...")
+            killpg.assert_called_once_with(4321, external_auth.signal.SIGTERM)
+            self.assertIn("교환에 실패", manager._last_error)
 
     def test_gemini_home_points_to_parent_of_config_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

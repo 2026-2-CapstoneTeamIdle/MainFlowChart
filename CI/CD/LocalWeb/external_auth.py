@@ -280,6 +280,8 @@ class GeminiAuthManager:
 
     def submit_code(self, code: str) -> dict[str, Any]:
         value = _validate_code(code)
+        if not value.startswith("4/") or any(character.isspace() for character in value):
+            raise ValueError("Google 페이지에서 복사한 4/로 시작하는 인증 코드만 입력하세요.")
         with self._lock:
             process = self._process
             master_fd = self._master_fd
@@ -383,26 +385,38 @@ class GeminiAuthManager:
                     self._last_error = f"Gemini 로그인이 완료되지 않았습니다: {detail}"
 
     def _record_gemini_output(self, raw_line: str) -> None:
+        # A long code echoed by readline can precede the error in one terminal
+        # chunk. Inspect the untruncated text before shortening it for display.
+        raw_text = _ANSI_ESCAPE.sub("", raw_line)
+        raw_lower = raw_text.lower()
         line = _safe_output(raw_line)
         if not line:
             return
         failed_process: subprocess.Popen[bytes] | None = None
         show_line = False
         with self._lock:
-            if "failed to authenticate with authorization code:" in line.lower():
+            failure_markers = (
+                "failed to authenticate with authorization code:",
+                "failed to authenticate with user code",
+                "authorization code is required",
+                "authorization timed out",
+            )
+            failure = next((marker for marker in failure_markers if marker in raw_lower), None)
+            if failure:
                 self._auth_url = None
-                if "invalid_grant" in line.lower():
+                error_text = _safe_output(raw_text[raw_lower.index(failure) :])
+                if "invalid_grant" in raw_lower:
                     self._last_error = (
                         "Google이 인증 코드를 거부했습니다 (invalid_grant). "
                         "이전 로그인 탭과 코드를 폐기하고 새 주소에서 다시 시도하세요."
                     )
                 else:
-                    detail = line.rsplit(":", 1)[-1].strip()
                     self._last_error = (
                         "Google 인증 코드 교환에 실패했습니다"
-                        f" ({detail}). 로그인 버튼을 눌러 다시 시도하세요."
+                        f" ({error_text}). 로그인 버튼을 눌러 다시 시도하세요."
                     )
                 failed_process = self._process
+                line = error_text
                 show_line = True
             else:
                 auth_url = _first_url(raw_line)
