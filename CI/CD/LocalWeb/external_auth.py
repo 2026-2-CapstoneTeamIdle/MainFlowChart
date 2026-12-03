@@ -6,6 +6,7 @@ import codecs
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import threading
@@ -194,7 +195,6 @@ class GeminiAuthManager:
         self._output: deque[str] = deque(maxlen=30)
         self._auth_url: str | None = None
         self._last_error: str | None = None
-        self._auth_retry_message: str | None = None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -256,6 +256,7 @@ class GeminiAuthManager:
                 stdout=slave_fd,
                 stderr=slave_fd,
                 close_fds=True,
+                start_new_session=True,
             )
         except OSError as error:
             os.close(master_fd)
@@ -268,7 +269,6 @@ class GeminiAuthManager:
             self._output.clear()
             self._auth_url = None
             self._last_error = None
-            self._auth_retry_message = None
 
         threading.Thread(
             target=self._collect_pty_output,
@@ -287,7 +287,6 @@ class GeminiAuthManager:
                 raise RuntimeError("진행 중인 Gemini 로그인이 없습니다.")
             if not self._auth_url:
                 raise RuntimeError("새 Google 로그인 주소가 준비될 때까지 기다려 주세요.")
-            self._auth_retry_message = None
             os.write(master_fd, f"{value}\n".encode("utf-8"))
         return self.snapshot()
 
@@ -304,7 +303,6 @@ class GeminiAuthManager:
             self._last_error = None
             self._output.clear()
             self._auth_url = None
-            self._auth_retry_message = None
         return self.snapshot()
 
     def _credentials_exist(self) -> bool:
@@ -380,7 +378,7 @@ class GeminiAuthManager:
                     self._last_error = None
                     self._output.clear()
                     self._auth_url = None
-                elif return_code != 0:
+                elif return_code != 0 and not self._last_error:
                     detail = self._output[-1] if self._output else f"종료 코드 {return_code}"
                     self._last_error = f"Gemini 로그인이 완료되지 않았습니다: {detail}"
 
@@ -388,19 +386,50 @@ class GeminiAuthManager:
         line = _safe_output(raw_line)
         if not line:
             return
+        failed_process: subprocess.Popen[bytes] | None = None
+        show_line = False
         with self._lock:
-            if "invalid_grant" in line.lower():
+            if "failed to authenticate with authorization code:" in line.lower():
                 self._auth_url = None
-                self._auth_retry_message = (
-                    "인증 코드가 거부되었습니다. 새 로그인 주소가 표시되면 다시 열어 "
-                    "새 코드를 입력하세요."
-                )
+                if "invalid_grant" in line.lower():
+                    self._last_error = (
+                        "Google이 인증 코드를 거부했습니다 (invalid_grant). "
+                        "이전 로그인 탭과 코드를 폐기하고 새 주소에서 다시 시도하세요."
+                    )
+                else:
+                    detail = line.rsplit(":", 1)[-1].strip()
+                    self._last_error = (
+                        "Google 인증 코드 교환에 실패했습니다"
+                        f" ({detail}). 로그인 버튼을 눌러 다시 시도하세요."
+                    )
+                failed_process = self._process
+                show_line = True
             else:
                 auth_url = _first_url(raw_line)
                 if auth_url and auth_url.startswith("https://accounts.google.com/"):
                     self._auth_url = auth_url
                     line = "Google 로그인 주소가 준비되었습니다. 위 버튼으로 여세요."
-            self._output.append(line)
+                    show_line = True
+                elif any(
+                    marker in line.lower()
+                    for marker in (
+                        "authorization code",
+                        "authentication succeeded",
+                        "failed to authenticate",
+                        "error authenticating",
+                        "timed out",
+                    )
+                ):
+                    show_line = True
+            if show_line:
+                self._output.append(line)
+        if failed_process is not None and failed_process.poll() is None:
+            # Gemini CLI retries rejected one-use codes internally. Stop that
+            # session so the UI can start a fresh PKCE flow on the next click.
+            try:
+                os.killpg(failed_process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
     def _pending_snapshot(self) -> dict[str, Any]:
         output = "\n".join(self._output)
@@ -409,8 +438,7 @@ class GeminiAuthManager:
             "authenticated": False,
             "phase": "pending",
             "version": None,
-            "message": self._auth_retry_message
-            or "Google 로그인 페이지를 열고, 표시된 인증 코드를 아래에 입력하세요.",
+            "message": "Google 로그인 페이지를 열고, 표시된 인증 코드를 아래에 입력하세요.",
             "auth_url": self._auth_url,
             "needs_code": bool(self._auth_url),
             "output": output,

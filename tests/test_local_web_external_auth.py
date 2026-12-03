@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = REPOSITORY_ROOT / "CI" / "CD" / "LocalWeb" / "external_auth.py"
@@ -61,8 +61,10 @@ class GeminiAuthManagerTests(unittest.TestCase):
             retry_url = "https://accounts.google.com/o/oauth2/v2/auth?state=retry"
 
             manager._record_gemini_output(first_url)
+            manager._record_gemini_output('Skill conflict detected: "optimize-audio"')
             self.assertEqual(manager._pending_snapshot()["auth_url"], first_url)
             self.assertNotIn(first_url, manager._pending_snapshot()["output"])
+            self.assertNotIn("Skill conflict", manager._pending_snapshot()["output"])
 
             manager._record_gemini_output(
                 "Failed to authenticate with authorization code: invalid_grant"
@@ -70,12 +72,26 @@ class GeminiAuthManagerTests(unittest.TestCase):
             rejected = manager._pending_snapshot()
             self.assertIsNone(rejected["auth_url"])
             self.assertFalse(rejected["needs_code"])
-            self.assertIn("거부", rejected["message"])
+            self.assertIn("invalid_grant", manager._last_error)
 
             manager._record_gemini_output(retry_url)
             refreshed = manager._pending_snapshot()
             self.assertEqual(refreshed["auth_url"], retry_url)
             self.assertTrue(refreshed["needs_code"])
+
+    def test_rejected_code_stops_cli_retry_loop(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = external_auth.GeminiAuthManager("gemini", directory)
+            manager._process = Mock(pid=1234)
+            manager._process.poll.return_value = None
+
+            with patch.object(external_auth.os, "killpg", create=True) as killpg:
+                manager._record_gemini_output(
+                    "Failed to authenticate with authorization code: invalid_grant"
+                )
+
+            killpg.assert_called_once_with(1234, external_auth.signal.SIGTERM)
+            self.assertIn("invalid_grant", manager._last_error)
 
     def test_gemini_home_points_to_parent_of_config_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
