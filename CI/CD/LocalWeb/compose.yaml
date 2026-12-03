@@ -44,6 +44,8 @@ services:
       HOME: /home/mainflow
       PYTHONUNBUFFERED: "1"
     shm_size: "2gb"
+    security_opt:
+      - seccomp=./unity-keyring-seccomp.json
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

@@ -57,7 +57,10 @@ class UnityAuthManager:
         license_active = license_result.returncode == 0 and _license_is_active(license_payload)
         license_type = _license_type(license_payload) if license_active else None
 
-        if license_active:
+        if last_error and not authenticated:
+            phase = "failed"
+            message = last_error
+        elif license_active:
             phase = "licensed"
             message = (
                 "Unity 로그인과 라이선스 활성화가 확인되었습니다."
@@ -67,9 +70,6 @@ class UnityAuthManager:
         elif authenticated:
             phase = "activation_required"
             message = "Unity 로그인은 완료되었지만 라이선스 활성화가 필요합니다."
-        elif last_error:
-            phase = "failed"
-            message = last_error
         else:
             phase = "signed_out"
             message = "Unity Editor를 실행하기 전에 Unity 계정 로그인이 필요합니다."
@@ -155,15 +155,21 @@ class UnityAuthManager:
         return self.snapshot()
 
     def _collect_login_output(self, process: subprocess.Popen[str]) -> None:
+        raw_output: list[str] = []
         if process.stdout is not None:
             for raw_line in process.stdout:
+                raw_output.append(raw_line)
                 line = _clean_output(raw_line)
                 if not line:
                     continue
+                auth_url = _find_auth_url(raw_line)
                 with self._lock:
-                    self._output.append(line[:1000])
                     if self._auth_url is None:
-                        self._auth_url = _find_auth_url(raw_line)
+                        self._auth_url = auth_url
+                    if auth_url:
+                        self._output.append("Unity 로그인 주소가 준비되었습니다.")
+                    else:
+                        self._output.append(_URL_PATTERN.sub("[인증 링크]", line)[:1000])
         return_code = process.wait()
         with self._lock:
             if self._process is process:
@@ -173,7 +179,7 @@ class UnityAuthManager:
                 self._output.clear()
                 self._auth_url = None
             else:
-                detail = self._output[-1] if self._output else f"종료 코드 {return_code}"
+                detail = _login_error_detail("".join(raw_output), return_code)
                 self._last_error = f"Unity 로그인이 완료되지 않았습니다: {detail}"
 
     def _pending_snapshot(self) -> dict[str, Any]:
@@ -291,6 +297,34 @@ def _find_auth_url(value: str) -> str | None:
 def _command_message(result: subprocess.CompletedProcess[str], fallback: str) -> str:
     output = _clean_output(f"{result.stdout}\n{result.stderr}")
     return output[:500] or fallback
+
+
+def _login_error_detail(output: str, return_code: int) -> str:
+    decoder = json.JSONDecoder()
+    for index in range(len(output) - 1, -1, -1):
+        if output[index] != "{":
+            continue
+        try:
+            payload, _ = decoder.raw_decode(output[index:])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        errors = payload.get("errors")
+        if not isinstance(errors, list):
+            continue
+        for error in errors:
+            if not isinstance(error, dict):
+                continue
+            code = str(error.get("code", "")).strip()
+            message = _URL_PATTERN.sub("[인증 링크]", str(error.get("message", ""))).strip()
+            if code or message:
+                return f"{code}: {message}".strip(": ")[:300]
+    for line in reversed(output.splitlines()):
+        cleaned = _URL_PATTERN.sub("[인증 링크]", _clean_output(line))
+        if cleaned and cleaned not in {"{", "}", "[", "]", ","}:
+            return cleaned[:300]
+    return f"종료 코드 {return_code}"
 
 
 def _clean_output(value: str) -> str:

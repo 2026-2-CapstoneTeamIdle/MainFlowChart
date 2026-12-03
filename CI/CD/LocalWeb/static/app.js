@@ -712,7 +712,7 @@ function renderUnityAuth(payload) {
     signed_out: "로그인 필요", failed: "확인 실패", unavailable: "CLI 없음",
   };
   unityAuthState.textContent = labels[payload.phase] || "확인 필요";
-  unityAuthState.className = `phase-badge${payload.license_active ? " phase-badge--ready" : (["failed", "unavailable"].includes(payload.phase) ? " phase-badge--error" : "")}`;
+  unityAuthState.className = `phase-badge${["failed", "unavailable"].includes(payload.phase) ? " phase-badge--error" : (payload.license_active ? " phase-badge--ready" : "")}`;
   const licenseLabel = payload.license_type ? ` · ${payload.license_type}` : "";
   unityAuthMessage.textContent = `${payload.message}${licenseLabel}${payload.version ? ` · ${payload.version}` : ""}`;
   const pending = payload.phase === "pending";

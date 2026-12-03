@@ -73,6 +73,7 @@ RUN mkdir -p \
         /home/mainflow/.codex \
         /home/mainflow/.config \
         /home/mainflow/.gemini \
+        /home/mainflow/.unity/run \
         /home/mainflow/.local/share/unity3d/Unity \
     && printf 'cli_auth_credentials_store = "file"\n' > /home/mainflow/.codex/config.toml \
     && chmod +x /app/CI/CD/LocalWeb/docker-entrypoint.sh \
@@ -85,7 +86,9 @@ RUN mkdir -p \
         /home/mainflow/.config \
         /home/mainflow/.gemini \
         /home/mainflow/.local/share/unity3d \
-        /home/mainflow/.local/share/unity3d/Unity
+        /home/mainflow/.local/share/unity3d/Unity \
+    && chown -R mainflow:mainflow /home/mainflow/.unity \
+    && chmod 700 /home/mainflow/.unity /home/mainflow/.unity/run
 
 ENV PATH="/opt/unity-cli/bin:/app/.venv/bin:${PATH}" \
     PYTHONPATH=/app

@@ -239,7 +239,17 @@ main-flow-chart-unity-license
 Unity Personal을 사용하는 개인 개발 환경에서는 컨테이너를 시작한 다음 로그인과 라이선스
 활성화를 한 번 수행한다. `unity auth login`이 출력한 주소를 호스트 브라우저에서 열어
 로그인을 완료한다. 컨테이너에는 OS Secret Service가 없으므로 파일 기반 저장 옵션이
-필요하다. 인증 파일은 `unity-config` 전용 Volume에만 보존된다.
+필요하다. 인증 파일은 `unity-config` 전용 Volume에만 보존된다. Unity CLI의 인증
+중개 프로세스가 쓰는 `/home/mainflow/.unity/run`은 컨테이너의 `mainflow` 사용자에게
+소유권을 부여한다. 이 디렉터리가 root 소유이면 로그인 완료 뒤 인증 정보 저장이 실패한다.
+Docker 기본 seccomp 정책은 Linux 키링 호출을 차단하므로 `unity-keyring-seccomp.json`을
+LocalWeb 컨테이너에 적용한다. 이 파일은 [Docker 29.8.0 기본 정책](https://github.com/moby/moby/blob/docker-v29.8.0/vendor/github.com/moby/profiles/seccomp/default.json)에
+`add_key`, `keyctl`, `request_key`만 허용한 것이다. Docker Engine 버전을 올릴 때는
+해당 버전의 기본 정책을 기준으로 다시 생성해야 한다. Linux 키링은 컨테이너별로
+격리되지 않으므로 이 설정은 신뢰할 수 있는 로컬 개발 환경에서만 사용한다.
+브라우저에서 `Allow`를 누른 뒤
+웹의 상태가 `로그인 완료`로 바뀌는지 확인한다. 라이선스만 활성 상태이고 계정 세션이
+로그아웃 상태라면 로그인은 완료된 것이 아니다. 실패 시 오류 문구가 웹에 표시된다.
 
 ```powershell
 docker compose -f "CI/CD/LocalWeb/compose.yaml" exec local-web `

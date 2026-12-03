@@ -47,6 +47,26 @@ class UnityAuthManagerTests(unittest.TestCase):
         self.assertEqual(snapshot["license_type"], "Unity Personal")
         self.assertEqual(snapshot["phase"], "licensed")
 
+    def test_login_failure_is_visible_when_license_is_already_active(self) -> None:
+        manager = unity_auth.UnityAuthManager("unity")
+        manager._last_error = "Unity 로그인이 완료되지 않았습니다: 인증 저장 오류"
+        results = [
+            subprocess.CompletedProcess(["unity"], 0, "1.0.0", ""),
+            subprocess.CompletedProcess(["unity"], 3, '{"data":{"loggedIn":false}}', ""),
+            subprocess.CompletedProcess(["unity"], 0, '{"data":{"active":true}}', ""),
+        ]
+        with patch.object(unity_auth, "_run_unity", side_effect=results):
+            snapshot = manager.snapshot()
+
+        self.assertEqual(snapshot["phase"], "failed")
+        self.assertTrue(snapshot["license_active"])
+        self.assertIn("인증 저장 오류", snapshot["message"])
+
+    def test_docker_auth_commands_keep_default_broker(self) -> None:
+        with patch.dict("os.environ", {"MAINFLOW_DOCKER_LOCALWEB": "1"}, clear=True):
+            environment = unity_auth._unity_environment()
+        self.assertNotIn("UNITY_NO_AUTH_BROKER", environment)
+
     def test_personal_activation_requires_explicit_eula_acceptance(self) -> None:
         manager = unity_auth.UnityAuthManager("unity")
 
@@ -76,6 +96,18 @@ class UnityAuthManagerTests(unittest.TestCase):
     def test_auth_url_can_be_read_from_json_output(self) -> None:
         url = "https://id.unity.com/oauth/authorize?state=test"
         self.assertEqual(unity_auth._find_auth_url(f'{{"auth_url":"{url}"}}'), url)
+
+    def test_login_error_detail_reads_pretty_json_after_progress(self) -> None:
+        output = (
+            '{"type":"progress","message":"auth_url=https://example.com/login"}\n'
+            '{\n  "success": false,\n  "errors": [\n'
+            '    {"code": "CREDENTIAL_STORE_UNAVAILABLE", "message": "No store available"}\n'
+            "  ]\n}\n"
+        )
+        self.assertEqual(
+            unity_auth._login_error_detail(output, 3),
+            "CREDENTIAL_STORE_UNAVAILABLE: No store available",
+        )
 
 
 if __name__ == "__main__":
