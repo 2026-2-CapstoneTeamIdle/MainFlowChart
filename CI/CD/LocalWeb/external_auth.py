@@ -17,6 +17,7 @@ _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)
 _URL_PATTERN = re.compile(r"https://[^\s<>\"']+")
 _EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _LONG_SECRET_PATTERN = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{80,}(?![A-Za-z0-9_-])")
+_GOOGLE_AUTH_CODE_PATTERN = re.compile(r"(?<!\w)4/[A-Za-z0-9_-]{10,}")
 
 
 class ClaudeAuthManager:
@@ -193,6 +194,7 @@ class GeminiAuthManager:
         self._output: deque[str] = deque(maxlen=30)
         self._auth_url: str | None = None
         self._last_error: str | None = None
+        self._auth_retry_message: str | None = None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -248,7 +250,7 @@ class GeminiAuthManager:
         master_fd, slave_fd = pty.openpty()
         try:
             process = subprocess.Popen(
-                [self._executable, "--debug"],
+                [self._executable],
                 env=_gemini_environment(),
                 stdin=slave_fd,
                 stdout=slave_fd,
@@ -266,6 +268,7 @@ class GeminiAuthManager:
             self._output.clear()
             self._auth_url = None
             self._last_error = None
+            self._auth_retry_message = None
 
         threading.Thread(
             target=self._collect_pty_output,
@@ -282,6 +285,9 @@ class GeminiAuthManager:
             master_fd = self._master_fd
             if process is None or process.poll() is not None or master_fd is None:
                 raise RuntimeError("진행 중인 Gemini 로그인이 없습니다.")
+            if not self._auth_url:
+                raise RuntimeError("새 Google 로그인 주소가 준비될 때까지 기다려 주세요.")
+            self._auth_retry_message = None
             os.write(master_fd, f"{value}\n".encode("utf-8"))
         return self.snapshot()
 
@@ -298,6 +304,7 @@ class GeminiAuthManager:
             self._last_error = None
             self._output.clear()
             self._auth_url = None
+            self._auth_retry_message = None
         return self.snapshot()
 
     def _credentials_exist(self) -> bool:
@@ -382,8 +389,18 @@ class GeminiAuthManager:
         if not line:
             return
         with self._lock:
+            if "invalid_grant" in line.lower():
+                self._auth_url = None
+                self._auth_retry_message = (
+                    "인증 코드가 거부되었습니다. 새 로그인 주소가 표시되면 다시 열어 "
+                    "새 코드를 입력하세요."
+                )
+            else:
+                auth_url = _first_url(raw_line)
+                if auth_url and auth_url.startswith("https://accounts.google.com/"):
+                    self._auth_url = auth_url
+                    line = "Google 로그인 주소가 준비되었습니다. 위 버튼으로 여세요."
             self._output.append(line)
-            self._auth_url = self._auth_url or _first_url(raw_line)
 
     def _pending_snapshot(self) -> dict[str, Any]:
         output = "\n".join(self._output)
@@ -392,7 +409,8 @@ class GeminiAuthManager:
             "authenticated": False,
             "phase": "pending",
             "version": None,
-            "message": "Google 로그인 페이지를 열고, 표시된 인증 코드를 아래에 입력하세요.",
+            "message": self._auth_retry_message
+            or "Google 로그인 페이지를 열고, 표시된 인증 코드를 아래에 입력하세요.",
             "auth_url": self._auth_url,
             "needs_code": bool(self._auth_url),
             "output": output,
@@ -469,6 +487,7 @@ def _safe_output(value: str) -> str:
     cleaned = _ANSI_ESCAPE.sub("", value).replace("\x00", "").strip()
     cleaned = _EMAIL_PATTERN.sub("[account]", cleaned)
     cleaned = _LONG_SECRET_PATTERN.sub("[sensitive-value]", cleaned)
+    cleaned = _GOOGLE_AUTH_CODE_PATTERN.sub("[auth-code]", cleaned)
     return cleaned[:1000]
 
 

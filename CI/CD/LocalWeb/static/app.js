@@ -623,6 +623,7 @@ function renderExternalAuth(provider, payload) {
     : (cached ? (payload.phase === "invalid_cache" ? "캐시 초기화 필요" : "캐시 저장됨") : (pending ? "로그인 완료 대기 중…" : (provider === "gemini" ? "Google로 로그인" : "브라우저로 로그인")));
   view.logout.hidden = !authenticated && !cached;
   view.logout.disabled = !authenticated && !cached;
+  if (provider === "gemini" && view.link.getAttribute("href") !== payload.auth_url) view.code.value = "";
   view.link.classList.toggle("is-hidden", !payload.auth_url);
   if (payload.auth_url) view.link.href = payload.auth_url;
   else view.link.removeAttribute("href");

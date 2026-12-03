@@ -54,6 +54,29 @@ class ClaudeAuthManagerTests(unittest.TestCase):
 
 
 class GeminiAuthManagerTests(unittest.TestCase):
+    def test_rejected_code_replaces_stale_login_link(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = external_auth.GeminiAuthManager("gemini", directory)
+            first_url = "https://accounts.google.com/o/oauth2/v2/auth?state=first"
+            retry_url = "https://accounts.google.com/o/oauth2/v2/auth?state=retry"
+
+            manager._record_gemini_output(first_url)
+            self.assertEqual(manager._pending_snapshot()["auth_url"], first_url)
+            self.assertNotIn(first_url, manager._pending_snapshot()["output"])
+
+            manager._record_gemini_output(
+                "Failed to authenticate with authorization code: invalid_grant"
+            )
+            rejected = manager._pending_snapshot()
+            self.assertIsNone(rejected["auth_url"])
+            self.assertFalse(rejected["needs_code"])
+            self.assertIn("거부", rejected["message"])
+
+            manager._record_gemini_output(retry_url)
+            refreshed = manager._pending_snapshot()
+            self.assertEqual(refreshed["auth_url"], retry_url)
+            self.assertTrue(refreshed["needs_code"])
+
     def test_gemini_home_points_to_parent_of_config_directory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(external_auth.os.environ, {"GEMINI_CLI_HOME": directory}):
@@ -128,10 +151,14 @@ class GeminiAuthManagerTests(unittest.TestCase):
 
     def test_output_redacts_email_and_long_values(self) -> None:
         long_value = "a" * 100
-        output = external_auth._safe_output(f"user@example.com {long_value}")
+        auth_code = "4/" + "B" * 25
+        output = external_auth._safe_output(
+            f"user@example.com {long_value} Enter the authorization code: {auth_code}"
+        )
 
         self.assertNotIn("user@example.com", output)
         self.assertNotIn(long_value, output)
+        self.assertNotIn(auth_code, output)
 
 
 if __name__ == "__main__":
