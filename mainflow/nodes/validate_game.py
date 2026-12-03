@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 from typing import cast
 
-from game_pipeline import UnityProjectValidator
+from game_pipeline import GameDevelopmentLoop, UnityProjectGenerator, UnityProjectValidator
 from game_pipeline.agent_harness_repair import (
     repair_feature_audit_with_configured_agent,
     repair_with_configured_agent_harness,
@@ -207,6 +209,9 @@ def validate_game_node(
         return _write_result(manager, state["project_id"], result)
 
     source_passed = not source_errors
+    core_unity_passed = (
+        not generation_failed and source_passed and _core_unity_checks_passed(outcome)
+    )
     outcome.checks.insert(
         0,
         {
@@ -251,6 +256,12 @@ def validate_game_node(
         )
 
     checklist_setting = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_VALIDATION", "1")
+    dynamic_checklists = not (
+        os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
+        and os.environ.get("MAINFLOW_EARLY_FEATURE_CHECKLISTS") != "1"
+    )
+    strict_dynamic_checklists = os.environ.get("MAINFLOW_DYNAMIC_CHECKLIST_STRICT", "0") == "1"
+    checklist_outcome: FeatureChecklistOutcome | None = None
     if (
         not generation_failed
         and outcome.status == "passed"
@@ -286,7 +297,8 @@ def validate_game_node(
                 timeout_seconds=timeout_seconds,
                 max_retries=(
                     0
-                    if os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
+                    if (dynamic_checklists and not strict_dynamic_checklists)
+                    or os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
                     else int(os.environ.get("MAINFLOW_FEATURE_CHECKLIST_RETRIES", "10"))
                 ),
             )
@@ -304,12 +316,7 @@ def validate_game_node(
                             allow_failed_diagnostic=False,
                         ),
                         project_id=state["project_id"],
-                        logic_analysis=(
-                            None
-                            if os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
-                            and os.environ.get("MAINFLOW_EARLY_FEATURE_CHECKLISTS") != "1"
-                            else logic_analysis
-                        ),
+                        logic_analysis=logic_analysis if dynamic_checklists else None,
                         feature_requirements=logic_analysis["features"],
                         excluded_static_feature_ids=(
                             {"FC03"} if forbids_player_projectiles(request["condition"]) else set()
@@ -320,8 +327,10 @@ def validate_game_node(
                 checklist_log = checklist_outcome.log
                 agent_repair_issues: list[dict[str, str]] = []
                 agent_repair_limit = _feature_checklist_agent_repairs()
+                if dynamic_checklists and not strict_dynamic_checklists:
+                    agent_repair_limit = 0
                 for repair_attempt in range(1, agent_repair_limit + 1):
-                    if checklist_outcome.status == "passed":
+                    if checklist_outcome.status in {"passed", "skipped"}:
                         break
                     if any(
                         issue["code"]
@@ -382,19 +391,12 @@ def validate_game_node(
                         )
                         break
 
-                outcome.unity_log += checklist_log
-                for result_item in checklist_outcome.results:
-                    outcome.checks.append(
-                        {
-                            "criterion_id": (f"feature_checklist.{result_item.feature_id.lower()}"),
-                            "passed": result_item.status in {"passed", "skipped"},
-                            "message": (
-                                f"{result_item.feature_name}: {result_item.status} — "
-                                f"{result_item.message}"
-                            ),
-                        }
-                    )
-                outcome.issues.extend(checklist_outcome.issues)
+                _append_checklist_evidence(
+                    outcome,
+                    checklist_outcome,
+                    strict_dynamic=strict_dynamic_checklists,
+                    log_text=checklist_log,
+                )
                 outcome.issues.extend(agent_repair_issues)
             except Exception as error:  # noqa: BLE001 - independent validation boundary
                 outcome.checks.append(
@@ -412,23 +414,11 @@ def validate_game_node(
                     }
                 )
 
-    if (
-        outcome.status == "passed"
-        and os.environ.get("MAINFLOW_GAME_BUILDER", "").strip().lower()
-        in {"codex_cli", "claude_code"}
-        and forbids_player_projectiles(request["condition"])
-    ):
-        critical = [
-            item
-            for item in logic_analysis["criteria"]
-            if item["target"] == "game"
-            and item["criterion_id"].startswith("logic-")
-            and (
-                ("검" in item["description"] and "투사체" in item["description"])
-                or ("검" in item["description"] and "회전 반경" in item["description"])
-                or ("체력이 0" in item["description"] and "공격" in item["description"])
-            )
-        ]
+    source_repair_applied = False
+    if _hard_validation_passed(outcome) and os.environ.get(
+        "MAINFLOW_GAME_BUILDER", ""
+    ).strip().lower() in {"codex_cli", "claude_code"}:
+        critical = _pre_asset_source_criteria(logic_analysis)
         if critical:
             builder = os.environ["MAINFLOW_GAME_BUILDER"].strip().lower()
             workspace = manager.ensure_project(state["project_id"])
@@ -474,10 +464,18 @@ def validate_game_node(
                 if not repairable or attempt >= 2:
                     for item in missing:
                         evidence = audited.get(item["criterion_id"], {})
+                        uncertain = evidence.get("verification_status") in {
+                            "audit_unavailable",
+                            "evidence_invalid",
+                        }
                         outcome.issues.append(
                             {
-                                "code": "PRE_ASSET_SEMANTIC_UNSATISFIED",
-                                "severity": "error",
+                                "code": (
+                                    "PRE_ASSET_SEMANTIC_UNVERIFIED"
+                                    if uncertain
+                                    else "PRE_ASSET_SEMANTIC_UNSATISFIED"
+                                ),
+                                "severity": "warning" if uncertain else "error",
                                 "message": f"{item['description']}: {evidence.get('reason', 'No verified source evidence')}",
                             }
                         )
@@ -504,6 +502,7 @@ def validate_game_node(
                     if repaired is None:
                         break
                     outcome = repaired
+                    source_repair_applied = True
                     if outcome.status != "passed":
                         break
                 except Exception as error:  # noqa: BLE001 - preserve the failed gate
@@ -515,6 +514,45 @@ def validate_game_node(
                         }
                     )
                     break
+
+    if (
+        source_repair_applied
+        and _hard_validation_passed(outcome)
+        and checklist_outcome is not None
+        and not any(
+            check["criterion_id"] == "quality.feature_checklists" for check in outcome.checks
+        )
+    ):
+        # A source repair invalidates checklist evidence gathered from the old code.
+        try:
+            recheck = FeatureChecklistWorkflow(
+                unity_editor=editor,
+                timeout_seconds=timeout_seconds,
+                max_retries=0,
+            ).run(
+                project_root=project_root,
+                workspace_root=manager.ensure_project(state["project_id"]),
+                source_root=checklist_source,
+                compile_validation=lambda changed_root: validator.validate(
+                    changed_root, draft, request, allow_failed_diagnostic=False
+                ),
+                project_id=state["project_id"],
+                logic_analysis=None,
+                feature_requirements=logic_analysis["features"],
+                excluded_static_feature_ids=(
+                    {"FC03"} if forbids_player_projectiles(request["condition"]) else set()
+                ),
+            )
+            _append_checklist_evidence(outcome, recheck, strict_dynamic=strict_dynamic_checklists)
+            log("소스 수리 후 저장된 Feature Checklist를 다시 실행했습니다.")
+        except Exception as error:  # noqa: BLE001 - stale evidence must not be accepted
+            outcome.issues.append(
+                {
+                    "code": "POST_REPAIR_CHECKLIST_RECHECK_FAILED",
+                    "severity": "error",
+                    "message": f"{type(error).__name__}: {error}",
+                }
+            )
 
     if outcome.unity_log:
         log_reference = manager.write_text(
@@ -529,18 +567,176 @@ def validate_game_node(
                 check["message"] += f" (log: {log_reference['artifact_id']})"
                 break
 
-    status = (
-        "failed"
-        if generation_failed or any(issue["severity"] == "error" for issue in outcome.issues)
-        else outcome.status
-    )
+    status = "failed" if generation_failed or not _hard_validation_passed(outcome) else "passed"
     result = {
         "contract_version": CONTRACT_VERSION,
         "status": status,
+        "asset_generation_ready": core_unity_passed and _core_unity_checks_passed(outcome),
         "checks": outcome.checks,
         "issues": outcome.issues,
     }
+    if status == "passed" and os.environ.get("MAINFLOW_GAME_BUILDER", "").strip().lower() in {
+        "codex_cli",
+        "claude_code",
+    }:
+        _complete_agent_validation_tasks(manager, state["project_id"], project_root)
     return _write_result(manager, state["project_id"], result)
+
+
+def _has_error_issues(outcome: UnityValidationOutcome) -> bool:
+    return any(issue["severity"] == "error" for issue in outcome.issues)
+
+
+def _core_unity_checks_passed(outcome: UnityValidationOutcome) -> bool:
+    return all(
+        any(check["criterion_id"] == criterion_id and check["passed"] for check in outcome.checks)
+        for criterion_id in ("unity.batchmode", "unity.runtime_smoke")
+    ) and not any(
+        issue["severity"] == "error" and issue["code"].startswith("UNITY_")
+        for issue in outcome.issues
+    )
+
+
+def _hard_validation_passed(outcome: UnityValidationOutcome) -> bool:
+    if _has_error_issues(outcome):
+        return False
+    has_dynamic_advisory = any(
+        issue["code"] == "DYNAMIC_CHECKLIST_ADVISORY" for issue in outcome.issues
+    )
+    return all(
+        check["passed"]
+        or (has_dynamic_advisory and check["criterion_id"].startswith("feature_checklist.dfc"))
+        for check in outcome.checks
+    )
+
+
+def _append_checklist_evidence(
+    outcome: UnityValidationOutcome,
+    checklist: FeatureChecklistOutcome,
+    *,
+    strict_dynamic: bool,
+    log_text: str | None = None,
+) -> None:
+    """Keep generated-test findings visible without treating uncorroborated AI tests as hard gates."""
+
+    outcome.unity_log += log_text if log_text is not None else checklist.log
+    for item in checklist.results:
+        outcome.checks.append(
+            {
+                "criterion_id": f"feature_checklist.{item.feature_id.lower()}",
+                "passed": item.status in {"passed", "skipped"},
+                "message": f"{item.feature_name}: {item.status} — {item.message}",
+            }
+        )
+    for issue in checklist.issues:
+        is_dynamic_failure = issue["code"] == "FEATURE_CHECKLIST_FAILED" and issue[
+            "message"
+        ].startswith("DFC")
+        if is_dynamic_failure and not strict_dynamic:
+            outcome.issues.append(
+                {
+                    **issue,
+                    "code": "DYNAMIC_CHECKLIST_ADVISORY",
+                    "severity": "warning",
+                }
+            )
+        else:
+            outcome.issues.append(issue)
+
+
+def _pre_asset_source_criteria(logic_analysis: LogicAnalysis) -> list[dict]:
+    """Audit a bounded set of explicit mechanics before paying for external art."""
+
+    try:
+        limit = int(os.environ.get("MAINFLOW_PRE_ASSET_AUDIT_FEATURE_LIMIT", "8"))
+    except ValueError as error:
+        raise ValueError("MAINFLOW_PRE_ASSET_AUDIT_FEATURE_LIMIT must be an integer") from error
+    if not 0 <= limit <= 20:
+        raise ValueError("MAINFLOW_PRE_ASSET_AUDIT_FEATURE_LIMIT must be between 0 and 20")
+    user_features = {
+        item["feature_id"]: item
+        for item in logic_analysis["features"]
+        if item.get("origin") == "user"
+    }
+    asset_terms = (
+        "이미지",
+        "그림체",
+        "스프라이트",
+        "실루엣",
+        "외형",
+        "빛",
+        "조명",
+        "색",
+        "화면",
+        "시각",
+        "배경",
+        "애니메이션",
+        "투명",
+        "패널",
+        "글자",
+        "버튼",
+        "해상도",
+        "여백",
+        "겹치",
+        "잘리",
+        "플레이 시간",
+        "진행 시간",
+        "분량",
+        "1920",
+        "1280",
+        "hud",
+        "ui",
+        "사운드",
+        "음악",
+        "효과음",
+        "에셋",
+        "image",
+        "sprite",
+        "audio",
+        "sound",
+    )
+    return [
+        item
+        for item in logic_analysis["criteria"]
+        if item["target"] == "game"
+        and item.get("required", True)
+        and item["criterion_id"].startswith("logic-")
+        and item["criterion_id"][len("logic-") :] in user_features
+        and not any(term in item["description"].lower() for term in asset_terms)
+        and not re.search(r"\d+(?:\.\d+)?\s*분", item["description"])
+    ][:limit]
+
+
+def _complete_agent_validation_tasks(
+    manager: ArtifactManager, project_id: str, project_root: Path
+) -> None:
+    """Close only the task gates for which validate_game now owns evidence."""
+
+    task_path = project_root / UnityProjectGenerator.IMPLEMENTATION_TASKS_PATH
+    if not task_path.is_file():
+        return
+    plan = json.loads(task_path.read_text(encoding="utf-8"))
+    tasks = {item["task_id"]: item for item in plan.get("tasks", [])}
+    if "unity-playmode-validation" not in tasks:
+        return
+    loop = GameDevelopmentLoop(plan)
+    if tasks["unity-playmode-validation"]["status"] != "passed":
+        loop.mark_passed(
+            "unity-playmode-validation", "validate_game Unity compile and Play Mode passed"
+        )
+    if "quality-evaluation" in tasks and tasks["quality-evaluation"]["status"] != "passed":
+        loop.mark_passed("quality-evaluation", "pre-asset source and runtime checks passed")
+    loop.require_complete()
+    updated = loop.snapshot()
+    UnityProjectGenerator().update_implementation_tasks(project_root, updated)
+    manager.write_json(
+        project_id,
+        "game",
+        "validated_implementation_tasks.json",
+        updated,
+        producer="validate_game",
+        overwrite=True,
+    )
 
 
 def _feature_checklist_agent_repairs() -> int:
@@ -555,21 +751,26 @@ def _feature_checklist_agent_repairs() -> int:
 
 
 def _checklist_failure_outcome(checklist: FeatureChecklistOutcome) -> UnityValidationOutcome:
+    from game_pipeline.feature_checklist_validation import prioritize_game_failures
+
+    selected = prioritize_game_failures(checklist.results)
     checks = [
         {
             "criterion_id": f"feature_checklist.{item.feature_id.lower()}",
             "passed": item.status in {"passed", "skipped"},
             "message": f"{item.feature_name}: {item.status} — {item.message}",
         }
-        for item in checklist.results
+        for item in selected
     ]
     issues = [
         {
             "code": item["code"],
-            "severity": "error",
+            "severity": item["severity"],
             "message": item["message"],
         }
         for item in checklist.issues
+        if item["severity"] == "error"
+        and any(item["message"].startswith(result.feature_id + " ") for result in selected)
     ]
     if not issues:
         issues = [

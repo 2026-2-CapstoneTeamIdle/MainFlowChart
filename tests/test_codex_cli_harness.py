@@ -22,11 +22,14 @@ from game_pipeline.codex_cli.harness import (
     _failure_signature,
     _signature_diagnostics,
     _implementation_prompt,
+    _initial_source_work_pending,
+    _implementation_continuation_prompt,
     _permission_diagnostic_failed,
     _prepare_host_owned_source_roots,
     _ProjectSourceSnapshot,
     _repair_is_regression,
     _repair_prompt,
+    _route_progress,
     _require_agent_completion,
     _restore_protected_asset_files,
     _staged_implementation_enabled,
@@ -45,7 +48,39 @@ from game_pipeline.codex_cli.runner import (
     _stream_codex_process,
 )
 from game_pipeline.implementation_task_planner import build_implementation_tasks
+from game_pipeline.feature_checklist_validation import ChecklistResult
 from game_pipeline.unity_project_validator import UnityValidationOutcome
+
+
+def test_route_progress_requires_traversal_failure_and_tracks_remaining_distance() -> None:
+    timeout = (
+        "UNITY_RUNTIME_SMOKE_FAILED: runtime.timeout: phase=3, "
+        "route_best_x=42.00, route_goal_x=100.00"
+    )
+    blocked = (
+        "UNITY_RUNTIME_SMOKE_FAILED: runtime.route_blocked: "
+        "best_x=63.00, goal_x=100.00, timeout=60.00s"
+    )
+    assert _route_progress(timeout) == -58.0
+    assert _route_progress(blocked) == -37.0
+    assert _route_progress("UNITY_RUNTIME_SMOKE_FAILED: runtime.ui_quality: HUD overlap") is None
+
+
+def test_completed_game_with_pacing_advisory_reaches_host_validation(tmp_path: Path) -> None:
+    result = CodexCliResult(
+        exit_code=0,
+        elapsed_seconds=1.0,
+        final_response={
+            **_completion(),
+            "host_validation_pending": True,
+            "unresolved_requirements": [
+                "pacing_contract의 225초 목표는 5일 행동 루프와 충돌합니다."
+            ],
+        },
+        events=(),
+        audit_directory=tmp_path,
+    )
+    _require_agent_completion(result, "initial implementation")
 
 
 def _settings(executable: Path) -> CodexHarnessSettings:
@@ -249,6 +284,69 @@ def test_quality_repair_keeps_only_unity_validated_source(
     assert runner.run.call_count == (1 if unity_status == "passed" else 3)
 
 
+def test_quality_repair_keeps_unity_validated_source_when_generated_test_crashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "workspace" / "game" / "unity_project"
+    source = project / "Assets" / "Game.cs"
+    source.parent.mkdir(parents=True)
+    source.write_text("original", encoding="utf-8")
+    (tmp_path / "workspace" / "validation" / "feature_checklists").mkdir(parents=True)
+    runner = MagicMock()
+
+    def edit_project(**kwargs):
+        source.write_text("repaired", encoding="utf-8")
+        return MagicMock(final_response=_completion())
+
+    runner.run.side_effect = edit_project
+    harness = CodexGameHarness(
+        _settings(tmp_path / "codex.exe"),
+        audit_root=tmp_path / "audit",
+        runner=runner,
+        preflight_runner=lambda settings: CodexPreflightResult("codex", "test", "logged in"),
+    )
+    monkeypatch.setenv("MAINFLOW_FEATURE_CHECKLIST_VALIDATION", "1")
+    monkeypatch.setenv("MAINFLOW_DYNAMIC_CHECKLIST_STRICT", "0")
+    with (
+        patch(
+            "game_pipeline.codex_cli.harness._normalize_windows_project_permissions",
+            return_value={"status": "normalized"},
+        ),
+        patch("game_pipeline.codex_cli.harness.UnityProjectValidator") as validator,
+        patch("game_pipeline.feature_checklist_validation.FeatureChecklistWorkflow") as workflow,
+        patch("game_pipeline.dynamic_feature_checklist.load_generated_checklist"),
+    ):
+        validator.return_value.validate.return_value = UnityValidationOutcome()
+        validator.return_value.unity_editor = tmp_path / "Unity.exe"
+        workflow.return_value._run_tests.return_value = (
+            [
+                ChecklistResult(
+                    "FRAMEWORK",
+                    "Unity Test Framework",
+                    "error",
+                    "Unity produced no NUnit result (exit=-11).",
+                    "FeatureChecklist",
+                    "infrastructure",
+                )
+            ],
+            "native crash",
+        )
+        result = harness.repair_quality_findings(
+            project_root=project,
+            draft={"status": "generated"},
+            request={"condition": "defend the base"},
+            findings=[{"severity": "error", "message": "missing mechanic"}],
+            iteration=1,
+        )
+    assert result.status == "passed"
+    assert source.read_text(encoding="utf-8") == "repaired"
+    assert any(
+        issue["code"] == "DYNAMIC_TEST_INFRASTRUCTURE_UNAVAILABLE"
+        and issue["severity"] == "warning"
+        for issue in result.issues
+    )
+
+
 def test_runner_uses_scoped_workspace_and_does_not_forward_api_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -300,6 +398,34 @@ def test_runner_uses_scoped_workspace_and_does_not_forward_api_keys(
     assert environment["CODEX_HOME"] == str(tmp_path / "codex-home")
     assert result.final_response == _completion()
     assert result.events[0]["type"] == "turn.completed"
+
+
+def test_codex_runner_attaches_revision_image(tmp_path: Path) -> None:
+    project = tmp_path / "unity"
+    project.mkdir()
+    image = project / "reference.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    executable = tmp_path / "codex.exe"
+    executable.write_bytes(b"")
+    captured = {}
+
+    def fake_run(**kwargs):
+        command = kwargs["command"]
+        captured["command"] = command
+        Path(command[command.index("--output-last-message") + 1]).write_text(
+            json.dumps(_completion()), encoding="utf-8"
+        )
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    with patch("game_pipeline.codex_cli.runner._stream_codex_process", side_effect=fake_run):
+        CodexCliRunner(_settings(executable)).run(
+            project_root=project,
+            prompt="이미지를 참고해 수정",
+            schema=COMPLETION_SCHEMA,
+            audit_directory=tmp_path / "audit",
+            image_paths=(image,),
+        )
+    assert captured["command"][captured["command"].index("--image") + 1] == str(image.resolve())
 
 
 def test_runner_bypasses_nested_sandbox_only_when_docker_flag_is_enabled(
@@ -355,6 +481,67 @@ def test_needs_attention_agent_result_is_not_accepted_as_implementation(tmp_path
         _require_agent_completion(
             result, "design_game_logic repair 1", allow_host_validation_pending=True
         )
+
+
+def test_initial_completion_continues_source_work_but_defers_generated_art(tmp_path: Path) -> None:
+    partial = {
+        **_completion(),
+        "status": "needs_attention",
+        "host_validation_pending": True,
+        "implementation_blockers": ["HUD buttons are not connected to runtime state"],
+        "unresolved_requirements": ["HUD buttons are not connected to runtime state"],
+    }
+    assert _initial_source_work_pending(partial)
+    assert "HUD buttons" in _implementation_continuation_prompt(partial, {"condition": "game"})
+    artwork = {
+        **partial,
+        "implementation_blockers": [],
+        "unresolved_requirements": ["배경 이미지가 아직 생성되지 않았습니다"],
+    }
+    assert not _initial_source_work_pending(artwork)
+    result = CodexCliResult(0, 1.0, artwork, (), tmp_path)
+    _require_agent_completion(result, "initial implementation", allow_host_validation_pending=True)
+
+
+def test_initial_implementation_retries_reported_source_gap(tmp_path: Path) -> None:
+    project = tmp_path / "unity"
+    project.mkdir()
+    partial = {
+        **_completion(),
+        "status": "needs_attention",
+        "host_validation_pending": True,
+        "implementation_blockers": ["HUD is not wired"],
+        "unresolved_requirements": ["HUD is not wired"],
+    }
+    runner = MagicMock()
+    runner.run.side_effect = [
+        MagicMock(final_response=partial),
+        MagicMock(final_response=_completion()),
+    ]
+    harness = CodexGameHarness(
+        _settings(tmp_path / "codex.exe"),
+        audit_root=tmp_path / "audit",
+        runner=runner,
+        preflight_runner=lambda settings: CodexPreflightResult("codex", "test", "logged in"),
+    )
+    with (
+        patch(
+            "game_pipeline.codex_cli.harness._normalize_windows_project_permissions",
+            return_value={"status": "passed"},
+        ),
+        patch("game_pipeline.codex_cli.harness._require_normalized_permissions"),
+        patch("game_pipeline.codex_cli.harness._write_project_instructions"),
+        patch("game_pipeline.codex_cli.harness._implementation_prompt", return_value="implement"),
+        patch("game_pipeline.codex_cli.harness.UnityProjectValidator") as validator,
+    ):
+        validator.find_unity_editor.return_value = None
+        harness.implement_project(
+            project_root=project,
+            design={},
+            request={"condition": "simple game"},  # type: ignore[arg-type]
+        )
+    assert runner.run.call_count == 2
+    assert "HUD is not wired" in runner.run.call_args_list[1].kwargs["prompt"]
 
 
 def test_consumed_generation_marker_does_not_block_final_host_validation(tmp_path: Path) -> None:

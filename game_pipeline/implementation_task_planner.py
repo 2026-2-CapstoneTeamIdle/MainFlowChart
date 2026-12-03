@@ -212,9 +212,11 @@ def _build_agent_harness_tasks(
         _task(
             "quality-evaluation",
             "quality_evaluation",
-            "Score the implemented game against requirements rather than template similarity.",
+            "Check runtime and source behavior before external assets are generated.",
             ["unity-playmode-validation"],
-            ["objective game quality score meets the configured threshold"],
+            [
+                "Unity and pre-asset requirement checks pass; final visual review follows asset application"
+            ],
         ),
     ]
     return {

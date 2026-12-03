@@ -64,6 +64,62 @@ def test_audit_accepts_only_exact_unity_source_citations(tmp_path):
     )["logic-user-feature-01"]["satisfied"]
 
 
+def test_line_citation_reads_exact_source_without_model_copied_quote(tmp_path):
+    source = tmp_path / "Assets" / "Scenes" / "Bootstrap.unity"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "  - asset_id: platformer_player\n"
+        "  - asset_id: platformer_tileset\n"
+        "  - asset_id: stage_background\n",
+        encoding="utf-8",
+    )
+    runner = FakeRunner(
+        [
+            {
+                "criterion_id": "logic-art",
+                "satisfied": True,
+                "evidence": [
+                    {"path": "Assets/Scenes/Bootstrap.unity", "line_start": 1, "line_end": 3}
+                ],
+                "reason": "All expected asset IDs are present.",
+            }
+        ]
+    )
+    result = audit_feature_evidence(
+        builder="codex_cli",
+        project_root=tmp_path,
+        audit_root=tmp_path / "audit",
+        criteria=[{"criterion_id": "logic-art"}],
+        features=[{"feature_id": "art"}],
+        asset_binding_report={"scene_bound_asset_ids": ["platformer_player"]},
+        runner=runner,
+    )
+    assert result["logic-art"]["satisfied"]
+    assert "platformer_tileset" in result["logic-art"]["evidence"][0]["quote"]
+    assert "not visible rendering" in runner.calls[0]["prompt"]
+
+
+def test_invalid_line_range_cannot_prove_feature(tmp_path):
+    source = tmp_path / "Assets" / "Runtime" / "Game.cs"
+    source.parent.mkdir(parents=True)
+    source.write_text("public void StartGame() {}\n", encoding="utf-8")
+    row = {
+        "criterion_id": "logic-start",
+        "satisfied": True,
+        "evidence": [{"path": "Assets/Runtime/Game.cs", "line_start": 2, "line_end": 2}],
+        "reason": "Implemented",
+    }
+    result = audit_feature_evidence(
+        builder="codex_cli",
+        project_root=tmp_path,
+        audit_root=tmp_path / "audit",
+        criteria=[{"criterion_id": "logic-start"}],
+        features=[{"feature_id": "start"}],
+        runner=FakeRunner([row]),
+    )
+    assert result["logic-start"]["verification_status"] == "evidence_invalid"
+
+
 def test_unverifiable_positive_citation_is_retried_and_labeled_as_evidence_error(tmp_path):
     source = tmp_path / "Assets" / "Runtime" / "Game.cs"
     source.parent.mkdir(parents=True)

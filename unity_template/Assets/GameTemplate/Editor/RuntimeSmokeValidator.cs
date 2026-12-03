@@ -36,6 +36,7 @@ namespace TeamIdle.GameTemplate.Editor
 
         private const string Active = "TeamIdle.RuntimeSmoke.Active";
         private static double started;
+        private static double deadline;
         private static int frames;
         private static bool failed;
         private static string failureDetail = string.Empty;
@@ -56,7 +57,7 @@ namespace TeamIdle.GameTemplate.Editor
 
         // Validation phases must keep advancing after a game pauses itself on clear/game-over.
         // Scaled game time freezes at Time.timeScale == 0 and previously turned a successful goal
-        // transition into the generic 30-second runtime.timeout failure.
+        // transition into the generic runtime.timeout failure.
         private static float phaseStartedAt;
         private static ValidationPlan validationPlan;
         private static CollectibleSystemModule collectibleSystem;
@@ -94,6 +95,8 @@ namespace TeamIdle.GameTemplate.Editor
         private static float genreEnemyHealthAtAttackStart;
         private static int genreExperienceAtAttackStart;
         private static int genreScenarioPhase;
+        private static bool towerBuildMenuOpened;
+        private static int towerBuildMenuOpenedFrame;
         private static float PhaseElapsed => Time.realtimeSinceStartup - phaseStartedAt;
 
         static RuntimeSmokeValidator()
@@ -101,6 +104,7 @@ namespace TeamIdle.GameTemplate.Editor
             if (SessionState.GetBool(Active, false))
             {
                 started = EditorApplication.timeSinceStartup;
+                deadline = started + 30;
                 Application.logMessageReceived += OnLog;
                 EditorApplication.update += Tick;
             }
@@ -109,6 +113,7 @@ namespace TeamIdle.GameTemplate.Editor
         public static void RunForBatch()
         {
             started = EditorApplication.timeSinceStartup;
+            deadline = started + 30;
             frames = 0;
             failed = false;
             failureDetail = string.Empty;
@@ -130,6 +135,8 @@ namespace TeamIdle.GameTemplate.Editor
             genreEnemyHealthAtAttackStart = -1f;
             genreExperienceAtAttackStart = -1;
             genreScenarioPhase = 0;
+            towerBuildMenuOpened = false;
+            towerBuildMenuOpenedFrame = -1;
             collectibleSystem = null;
             goalSystem = null;
             stageController = null;
@@ -185,9 +192,13 @@ namespace TeamIdle.GameTemplate.Editor
 
         private static void Tick()
         {
-            if (EditorApplication.timeSinceStartup - started > 30)
+            if (EditorApplication.timeSinceStartup > deadline)
             {
-                Finish(false, "runtime.timeout: Play Mode did not complete");
+                Finish(
+                    false,
+                    $"runtime.timeout: phase={traversalPhase}, "
+                        + $"route_best_x={routeBestX:F2}, route_goal_x={routeGoalX:F2}"
+                );
                 return;
             }
             if (!EditorApplication.isPlaying || EditorApplication.isPaused)
@@ -830,6 +841,17 @@ namespace TeamIdle.GameTemplate.Editor
                         Finish(false, buildIssue);
                         return;
                     }
+                    if (buildIssue == "pending")
+                    {
+                        if (build.BuiltTowerCount != 0)
+                        {
+                            Finish(
+                                false,
+                                "runtime.tower_build_input: slot built a tower before the menu button was clicked"
+                            );
+                        }
+                        return;
+                    }
                 }
                 else if (!slot.Activate())
                 {
@@ -1162,6 +1184,17 @@ namespace TeamIdle.GameTemplate.Editor
 
         private static bool TryBuildTowerThroughUi(PrototypeTowerBuildSlot slot, out string issue)
         {
+            if (towerBuildMenuOpened)
+            {
+                if (Time.frameCount <= towerBuildMenuOpenedFrame)
+                {
+                    issue = "pending";
+                    return true;
+                }
+                towerBuildMenuOpened = false;
+                return TryClickBasicTowerButton(out issue);
+            }
+
             var camera = Camera.main;
             var collider = slot.GetComponent<Collider2D>();
             var renderer = slot.GetComponent<SpriteRenderer>();
@@ -1185,7 +1218,10 @@ namespace TeamIdle.GameTemplate.Editor
                 return false;
             }
             slot.SendMessage("OnMouseDown", SendMessageOptions.DontRequireReceiver);
-            return TryClickBasicTowerButton(out issue);
+            towerBuildMenuOpened = true;
+            towerBuildMenuOpenedFrame = Time.frameCount;
+            issue = "pending";
+            return true;
         }
 
         private static bool TryClickBasicTowerButton(out string issue)
@@ -1259,8 +1295,18 @@ namespace TeamIdle.GameTemplate.Editor
             eventSystem.RaycastAll(pointer, hits);
             if (hits.Count == 0 || !hits[0].gameObject.transform.IsChildOf(basicButton.transform))
             {
+                var image = basicButton.GetComponent<Image>();
+                var groups = basicButton.GetComponentsInParent<CanvasGroup>(true);
+                var blockedGroup = groups.FirstOrDefault(group => !group.blocksRaycasts);
+                var raycaster = canvas == null ? null : canvas.GetComponent<GraphicRaycaster>();
                 issue =
-                    "runtime.tower_build_menu_clickability: basic tower button is covered or misses UI raycasts";
+                    "runtime.tower_build_menu_clickability: basic tower button is covered or misses UI raycasts; "
+                    + $"top_hit={(hits.Count > 0 ? hits[0].gameObject.name : "none")}, "
+                    + $"button={basicButton.name}, hit_count={hits.Count}, "
+                    + $"button_raycast_target={image != null && image.raycastTarget}, "
+                    + $"canvas_raycaster_enabled={raycaster != null && raycaster.isActiveAndEnabled}, "
+                    + $"blocked_canvas_group={(blockedGroup == null ? "none" : blockedGroup.name)}, "
+                    + $"screen_center={center}";
                 return false;
             }
 
@@ -1907,7 +1953,14 @@ namespace TeamIdle.GameTemplate.Editor
             routeBestX = player.transform.position.x;
             routePreviousX = routeBestX;
             var routeDistance = Mathf.Max(0f, routeGoalX - routeBestX);
-            routeTimeoutSeconds = Mathf.Clamp(routeDistance / 3f + 10f, 12f, 60f);
+            routeTimeoutSeconds = Mathf.Clamp(routeDistance / 3f + 10f, 12f, 180f);
+            // The route budget begins after checkpoint and hazard checks. Leave time for
+            // collectible/goal checks as well; otherwise a long valid level hits the
+            // process-wide deadline before its own traversal deadline.
+            deadline = Math.Max(
+                deadline,
+                EditorApplication.timeSinceStartup + routeTimeoutSeconds + 15f
+            );
             routeLastProgressAt = Time.timeSinceLevelLoad;
             RouteObstacleXs.Clear();
             var firstPlatform = true;
@@ -2509,10 +2562,6 @@ namespace TeamIdle.GameTemplate.Editor
             {
                 var separator = detail.IndexOf(':');
                 Metrics.failed_transition = separator >= 0 ? detail[..separator] : detail;
-                if (Metrics.failed_transition.Contains("timeout", StringComparison.Ordinal))
-                {
-                    Metrics.stuck_seconds = Metrics.elapsed_seconds;
-                }
             }
             Debug.Log("UNITY_PLAYTEST_METRICS:" + JsonUtility.ToJson(Metrics));
             Debug.Log(

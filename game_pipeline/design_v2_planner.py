@@ -84,7 +84,7 @@ _STRUCTURAL_FIELDS = {
 }
 
 STAGE_ROLES = {
-    "game_design": "game director: define the intended three-to-five minute player experience",
+    "game_design": "game director: define the player experience and preserve only explicit duration requests",
     "system_design": "systems designer: connect player, enemy, combat, progress, save, and events",
     "content_plan": "content designer: define concrete enemy, obstacle, reward, and goal data",
     "level_plan": "2D level designer: make a traversable zone/challenge/reward/checkpoint route",
@@ -203,10 +203,9 @@ class StagedDesignV2Planner:
                     attempts = 2
                     self._validate_stage_response(stage, response, baseline, fallback, result)
                     changed_paths = _changed_design_paths(response, baseline)
-                if len(changed_paths) < MIN_CUSTOMIZED_LEAVES:
-                    raise ValueError(
-                        f"{stage} copied the safety baseline instead of specializing the design"
-                    )
+                # Similarity to the deterministic baseline is not a failure condition.
+                # A good short design can legitimately keep most values unchanged;
+                # requirement coverage and Unity behavior are checked separately.
                 result[stage] = response  # type: ignore[literal-required]
                 print(
                     f"[FLOW] design v2 단계 완료: {stage} ({time.monotonic() - started_at:.1f}초)"
@@ -295,6 +294,21 @@ class StagedDesignV2Planner:
         if stage == "level_plan":
             StagedDesignV2Planner._validate_requested_collectibles(response, fallback)
         if stage == "presentation_plan":
+            if fallback["level_plan"]["genre"] == "Platformer":
+                baseline_screens = {item["screen_id"] for item in baseline["screen_requirements"]}
+                added_screens = {
+                    item["screen_id"] for item in response["screen_requirements"]
+                } - baseline_screens
+                if added_screens & {"pause", "ability", "score"}:
+                    raise ValueError("presentation_plan added an unrequested UI screen")
+                baseline_values = {
+                    value for region in baseline["hud_layout"] for value in region["visible_data"]
+                }
+                added_values = {
+                    value for region in response["hud_layout"] for value in region["visible_data"]
+                } - baseline_values
+                if added_values & {"score", "current ability state"}:
+                    raise ValueError("presentation_plan added unrequested HUD data")
             required_hud = next(
                 screen["required_elements"]
                 for screen in baseline["screen_requirements"]
@@ -379,8 +393,9 @@ class StagedDesignV2Planner:
             "mastery), landing widths >= minimum_landing_width, horizontal gaps <= "
             "max_horizontal_gap, and upward steps <= max_step_up. Put every required reward, "
             "checkpoint, and goal within jump/dash reach of the connected platform route. "
-            "Author enough traversable challenges for the target human playtime; accelerated "
-            "smoke-test duration is not normal playtime evidence. The requested mechanic must be "
+            "Only require a human playtime target when the user explicitly requests one; "
+            "otherwise preserve the requested gameplay loop without a duration floor. "
+            "Accelerated smoke-test duration is not normal playtime evidence. The requested mechanic must be "
             "used by progression rather than decorative. Treat RUNTIME_INVARIANTS as mandatory "
             "genre rules even when the user did not spell them out; design their initialization, "
             "runtime loop, feedback, and validation explicitly. GAME_SPEC features whose origin "

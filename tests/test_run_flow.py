@@ -100,6 +100,44 @@ class RunFlowExitTest(unittest.TestCase):
         game_test_graph.assert_called_once_with()
         production_graph.assert_not_called()
 
+    def test_fast_track_reports_unverified_generation_without_gameplay_validation(self):
+        state = {
+            "project_id": "20261203_01",
+            "game_logic_draft": "draft",
+            "integrated_game": "integrated",
+            "image_draft": "image",
+            "sound_draft": "sound",
+        }
+        manager = MagicMock()
+        manager.read_json.side_effect = [
+            {"status": "generated"},
+            {"status": "integrated"},
+            {},
+            {},
+        ]
+        with (
+            patch("mainflow.run_flow.load_request", return_value={}),
+            patch("mainflow.run_flow.build_graph") as production_graph,
+            patch("mainflow.run_flow.build_fast_track_graph") as fast_track_graph,
+            patch("mainflow.run_flow.ArtifactManager", return_value=manager),
+            patch("sys.argv", ["mainflow", "--fast-track"]),
+            patch("sys.stdout", new_callable=io.StringIO) as stdout,
+            patch("sys.stderr", new_callable=io.StringIO),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            fast_track_graph.return_value.invoke.return_value = state
+            manager.ensure_project.return_value = "workspace/test"
+            result = main()
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            json.JSONDecoder().raw_decode(stdout.getvalue())[0]["status"],
+            "generated_unverified",
+        )
+        self.assertEqual(manager.read_json.call_count, 4)
+        fast_track_graph.assert_called_once_with()
+        production_graph.assert_not_called()
+
     def test_console_encoding_is_reconfigured_for_unicode_output(self):
         buffer = io.BytesIO()
         stream = ReconfigurableTextStream(buffer, encoding="cp949")

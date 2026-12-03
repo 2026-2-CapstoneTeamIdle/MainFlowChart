@@ -78,19 +78,14 @@ def build_graph():
         "design_game_logic",
     )
 
-    # 2. Image / game validation / sound work can proceed from the game design.
-    graph.add_edge(
-        "design_game_logic",
-        "generate_image",
-    )
-    graph.add_edge(
-        "design_game_logic",
-        "generate_sound",
-    )
+    # 2. The implementation returns before Unity validation. Complete the game gate
+    # before spending external image/sound API calls.
     graph.add_edge(
         "design_game_logic",
         "validate_game",
     )
+    graph.add_edge("validate_game", "generate_image")
+    graph.add_edge("validate_game", "generate_sound")
     # Asset criteria are static and no longer wait for game validation.
     graph.add_edge("generate_image", "validate_image")
     graph.add_edge("generate_sound", "validate_sound")
@@ -100,7 +95,6 @@ def build_graph():
         [
             "validate_image",
             "validate_sound",
-            "validate_game",
         ],
         "apply_assets_to_game",
     )
@@ -153,6 +147,41 @@ def build_game_test_graph():
     graph.add_edge("validate_game", "visual_validation")
     graph.add_edge("visual_validation", END)
 
+    return graph.compile()
+
+
+def build_fast_track_graph():
+    """Generate from approved features/checklists without Unity gameplay validators."""
+    graph = StateGraph(WorkflowState)
+
+    def add_node(name, node):
+        graph.add_node(name, bind_mcp_tools(name, node))
+
+    for name, node in (
+        ("user_input", user_input_node),
+        ("parse_input", parse_input_node),
+        ("analysis", analysis_node),
+        ("logic_analysis", logic_analysis_node),
+        ("design_game_logic", design_game_logic_node),
+        ("generate_image", generate_image_node),
+        ("generate_sound", generate_sound_node),
+        ("validate_image", validate_image_node),
+        ("validate_sound", validate_sound_node),
+        ("apply_assets_to_game", apply_assets_to_game_node),
+    ):
+        add_node(name, node)
+
+    graph.add_edge(START, "user_input")
+    graph.add_edge("user_input", "parse_input")
+    graph.add_edge("parse_input", "analysis")
+    graph.add_edge("analysis", "logic_analysis")
+    graph.add_edge("logic_analysis", "design_game_logic")
+    graph.add_edge("design_game_logic", "generate_image")
+    graph.add_edge("design_game_logic", "generate_sound")
+    graph.add_edge("generate_image", "validate_image")
+    graph.add_edge("generate_sound", "validate_sound")
+    graph.add_edge(["validate_image", "validate_sound"], "apply_assets_to_game")
+    graph.add_edge("apply_assets_to_game", END)
     return graph.compile()
 
 

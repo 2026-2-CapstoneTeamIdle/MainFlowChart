@@ -295,7 +295,39 @@
   resultSummary.after(messages);
   const composer = document.querySelector("#project-message");
   const send = document.querySelector("#send-project-message");
+  const attach = document.querySelector("#attach-project-image");
+  const imageInput = document.querySelector("#revision-image-input");
+  const imagePreview = document.querySelector("#revision-image-preview");
+  let selectedImage = null;
+  let imagePreviewUrl = null;
   let chatJob = null;
+  function clearSelectedImage() {
+    selectedImage = null;
+    imageInput.value = "";
+    imagePreview.hidden = true;
+    imagePreview.replaceChildren();
+    if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    imagePreviewUrl = null;
+  }
+  attach.addEventListener("click", () => { if (!attach.disabled) imageInput.click(); });
+  imageInput.addEventListener("change", () => {
+    const file = imageInput.files[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      clearSelectedImage();
+      showToast("PNG/JPG 이미지만 첨부할 수 있으며 크기는 10 MiB 이하여야 합니다.", true);
+      return;
+    }
+    clearSelectedImage();
+    selectedImage = file;
+    imagePreviewUrl = URL.createObjectURL(file);
+    const thumbnail = document.createElement("img"); thumbnail.src = imagePreviewUrl; thumbnail.alt = "첨부 이미지 미리보기";
+    const name = document.createElement("span"); name.textContent = file.name;
+    const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "×"; remove.setAttribute("aria-label", "첨부 이미지 제거");
+    remove.addEventListener("click", clearSelectedImage);
+    imagePreview.append(thumbnail, name, remove);
+    imagePreview.hidden = false;
+  });
   function resizeComposer() {
     const style = getComputedStyle(composer);
     const lineHeight = parseFloat(style.lineHeight);
@@ -328,7 +360,7 @@
     const requesting = pendingRevisionRequests.has(job?.job_id);
     const enabled = ["completed", "failed"].includes(job?.status) && Boolean(job?.project_id) && job.project_available !== false && job.preview_status !== "building"
       && job.revision_status !== "running" && !["pending", "failed", "unverified"].includes(job.source_sync_status) && !saving && !requesting && ["codex_cli", "claude_code"].includes(job.game_builder);
-    composer.disabled = !enabled; send.disabled = !enabled;
+    composer.disabled = !enabled; send.disabled = !enabled; attach.disabled = !enabled; imageInput.disabled = !enabled;
     updateComposerButton(job);
     composer.placeholder = enabled ? job.status === "failed" ? "생성 오류 수정을 요청하세요. Enter 전송 · Shift+Enter 줄바꿈" : "추가 요청을 입력하세요. Enter 전송 · Shift+Enter 줄바꿈" : "수정할 Unity 프로젝트가 생성되면 추가 요청을 보낼 수 있습니다.";
     document.querySelector("#composer-help").textContent = saving ? "프로젝트를 폴더에 저장하고 있습니다. 저장이 끝나면 추가 요청을 보낼 수 있습니다."
@@ -343,8 +375,19 @@
       const bubble = document.createElement("article");
       bubble.className = `chat-message chat-message--${message.role}`;
       const heading = document.createElement("strong"); heading.textContent = message.role === "user" ? "나" : job.game_builder === "claude_code" ? "Claude Code" : "Codex";
-      const content = document.createElement("p"); content.textContent = message.content;
-      bubble.append(heading, content); messages.append(bubble);
+      bubble.append(heading);
+      if (message.content) {
+        const content = document.createElement("p"); content.textContent = message.content;
+        bubble.append(content);
+      }
+      if (message.role === "user" && message.attachment?.id) {
+        const image = document.createElement("img"); image.className = "chat-message__image";
+        image.src = `/api/jobs/${encodeURIComponent(job.job_id)}/attachments/${encodeURIComponent(message.attachment.id)}`;
+        image.alt = message.attachment.name || "첨부 이미지";
+        image.loading = "lazy";
+        bubble.append(image);
+      }
+      messages.append(bubble);
       if (message.role === "user") {
         const section = document.createElement("section"); section.className = "conversation-activity revision-activity";
         section.setAttribute("aria-label", "추가 요청 작업 기록");
@@ -425,22 +468,24 @@
     }
   }
   async function sendMessage() {
-    if (composer.disabled || !composer.value.trim() || !chatJob) return;
+    if (composer.disabled || (!composer.value.trim() && !selectedImage) || !chatJob) return;
     const id = currentJobId;
     if (activeProjectExports.has(id) || pendingRevisionRequests.has(id)) return;
     const project = projects.find(project => project.jobId === id && project.id === selected);
     if (!project) return;
     const message = composer.value.trim();
+    const imageFile = selectedImage;
     pendingRevisionRequests.add(id);
-    composer.disabled = true; send.disabled = true;
+    composer.disabled = true; send.disabled = true; attach.disabled = true; imageInput.disabled = true;
     try {
       await window.prepareImportedProject(id);
-      const job = await api(`/api/jobs/${id}/messages`, { method: "POST", body: JSON.stringify({ message }) });
+      const image = imageFile ? await fileToPayload(imageFile) : null;
+      const job = await api(`/api/jobs/${id}/messages`, { method: "POST", body: JSON.stringify({ message, image }) });
       if (!projects.includes(project) || project.jobId !== id) return;
       observeProject(project, job);
       if (id !== currentJobId) return;
       lastAppliedPollSequence = ++pollRequestSequence;
-      composer.value = ""; resizeComposer(); renderJob(job); startPolling();
+      composer.value = ""; clearSelectedImage(); resizeComposer(); renderJob(job); startPolling();
     } catch (error) { if (id === currentJobId) showToast(error.message, true); }
     finally {
       pendingRevisionRequests.delete(id);
@@ -566,6 +611,7 @@
   function select(id, scrollToBottom = true) {
     if (submitting) return;
     saveDraft();
+    clearSelectedImage();
     selected = id;
     const project = projects.find(p => p.id === id);
     window.clearInterval(pollTimer);

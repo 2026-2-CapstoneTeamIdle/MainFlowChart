@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import base64
 import json
 import os
 import sys
@@ -1194,6 +1195,84 @@ def test_failed_project_can_receive_revision(tmp_path):
     assert result.revision_messages[-1]["content"] == "컴파일 오류 수정해줘"
 
 
+def test_revision_image_is_saved_with_message_and_can_be_reopened(tmp_path):
+    service = _load_service_module()
+    manager = service.WorkflowJobManager(Mock())
+    job_root = tmp_path / "job"
+    project_root = tmp_path / "unity"
+    job_root.mkdir()
+    project_root.mkdir()
+    job = service.WorkflowJob(
+        "image-revision",
+        "generate",
+        job_root / "request.json",
+        job_root,
+        status="completed",
+        game_builder="codex_cli",
+        project_id="20261201_05",
+    )
+    manager.jobs[job.job_id] = job
+    image_bytes = b"\x89PNG\r\n\x1a\n" + b"image content"
+    image = service.UploadedImage(
+        name="screen.png",
+        media_type="image/png",
+        data_base64=base64.b64encode(image_bytes).decode("ascii"),
+    )
+    with (
+        patch.object(manager, "_unity_project_root", return_value=project_root),
+        patch.object(service.threading, "Thread"),
+    ):
+        result = manager.revise(job.job_id, "UI를 이 사진처럼 바꿔줘", image)
+        attachment = result.revision_messages[-1]["attachment"]
+        path, media_type = manager.revision_image(job.job_id, attachment["id"])
+    assert path.read_bytes() == image_bytes
+    assert media_type == "image/png"
+    assert attachment["name"] == "screen.png"
+    assert "data_base64" not in job_root.joinpath("job_state.json").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="이미지 ID"):
+        manager.revision_image(job.job_id, "../request.json")
+
+
+def test_revision_rejects_invalid_image_without_starting_job(tmp_path):
+    service = _load_service_module()
+    manager = service.WorkflowJobManager(Mock())
+    job = service.WorkflowJob(
+        "bad-image",
+        "generate",
+        tmp_path / "request.json",
+        tmp_path,
+        status="completed",
+        game_builder="codex_cli",
+        project_id="20261201_05",
+    )
+    manager.jobs[job.job_id] = job
+    bad_image = service.UploadedImage(
+        name="broken.png",
+        media_type="image/png",
+        data_base64=base64.b64encode(b"text").decode("ascii"),
+    )
+    with patch.object(manager, "_unity_project_root", return_value=tmp_path):
+        with pytest.raises(ValueError, match="not PNG"):
+            manager.revise(job.job_id, "이미지 확인", bad_image)
+    assert job.revision_status == "idle"
+    assert job.revision_messages == []
+
+
+def test_revision_request_accepts_image_without_text_and_ui_has_attachment_control():
+    service = _load_service_module()
+    image = service.UploadedImage(
+        name="layout.png",
+        media_type="image/png",
+        data_base64=base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii"),
+    )
+    assert service.ProjectRevisionRequest(message="", image=image).image == image
+    with pytest.raises(ValueError, match="추가 요청"):
+        service.ProjectRevisionRequest(message=" ")
+    html = (LOCAL_WEB_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="attach-project-image"' in html
+    assert 'id="revision-image-input"' in html
+
+
 def test_revision_setup_exception_is_reported(tmp_path):
     service = _load_service_module()
     manager = service.WorkflowJobManager(Mock())
@@ -1332,7 +1411,11 @@ def test_web_ui_keeps_feature_cards_and_exposes_reject_feedback() -> None:
 
 @pytest.mark.parametrize(
     ("mode", "expected_flag"),
-    [("generate", "--skip-visual-validation"), ("test-generate", "--game-test")],
+    [
+        ("generate", "--skip-visual-validation"),
+        ("test-generate", "--game-test"),
+        ("fast-track", "--fast-track"),
+    ],
 )
 def test_web_generation_only_skips_optional_vlm(
     tmp_path: Path, mode: str, expected_flag: str
@@ -1367,16 +1450,18 @@ def test_web_generation_only_skips_optional_vlm(
 
     command = stream.call_args.args[1]
     environment = stream.call_args.args[2]
-    assert environment["MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE"] == "40"
+    assert environment["MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS"] == "40"
     assert expected_flag in command
     assert ("--game-test" in command) == (mode == "test-generate")
     assert ("--skip-visual-validation" in command) == (mode == "generate")
+    assert ("--fast-track" in command) == (mode == "fast-track")
 
 
 def test_web_generation_request_checklist_count_choices() -> None:
     service = _load_service_module()
     request = service.GenerationRequest(mode="generate", **_request_payload())
     assert request.feature_checklist_count == 10
+    assert service.GenerationRequest(mode="fast-track", **_request_payload()).mode == "fast-track"
     for count in (10, 20, 30, 40, 50):
         selected = service.GenerationRequest(
             mode="generate", feature_checklist_count=count, **_request_payload()
@@ -2143,6 +2228,36 @@ def test_preview_file_resolution_is_confined_to_webgl_output(
         service.resolve_webgl_preview_file("20261109_03", "../../unity_project/secret.txt")
     with pytest.raises(ValueError, match="프로젝트 ID"):
         service.resolve_webgl_preview_file("../escape")
+
+
+def test_preview_is_stale_after_scene_or_asset_manifest_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    service = _load_service_module()
+    workspace = tmp_path / "workspace"
+    project = workspace / "20261203_10" / "game"
+    preview = project / "webgl" / "index.html"
+    scene = project / "unity_project" / "Assets" / "Scenes" / "Bootstrap.unity"
+    generated = project / "unity_project" / "Assets" / "GameTemplate" / "Generated"
+    manifest = generated / "AssetBindingManifest.json"
+    request = generated / "GenerationRequest.json"
+    for path in (preview, scene, manifest):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    monkeypatch.setattr(service, "WORKSPACE_ROOT", workspace.resolve())
+    os.utime(scene, ns=(100, 100))
+    os.utime(manifest, ns=(100, 100))
+    os.utime(preview, ns=(200, 200))
+
+    assert not service._preview_is_stale("20261203_10")
+    os.utime(scene, ns=(300, 300))
+    assert service._preview_is_stale("20261203_10")
+    os.utime(scene, ns=(100, 100))
+    os.utime(manifest, ns=(300, 300))
+    assert service._preview_is_stale("20261203_10")
+    os.utime(manifest, ns=(100, 100))
+    request.write_text("{}", encoding="utf-8")
+    assert service._preview_is_stale("20261203_10")
 
 
 def test_codex_builder_environment_preserves_feature_analysis_roles():

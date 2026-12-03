@@ -58,6 +58,7 @@ class CodexCliRunner:
         audit_directory: Path,
         sandbox: str = "workspace-write",
         timeout_seconds: float | None = None,
+        image_paths: tuple[Path, ...] = (),
     ) -> CodexCliResult:
         root = project_root.resolve()
         if not root.is_dir():
@@ -79,6 +80,11 @@ class CodexCliRunner:
             "--cd",
             str(root),
         ]
+        for image_path in image_paths:
+            resolved_image = image_path.resolve()
+            if not resolved_image.is_file() or not resolved_image.is_relative_to(root):
+                raise ValueError("Codex image attachment must be inside the Unity project")
+            command.extend(["--image", str(resolved_image)])
         if _docker_sandbox_bypass_enabled():
             command.append("--dangerously-bypass-approvals-and-sandbox")
         else:

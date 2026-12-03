@@ -73,21 +73,32 @@ def generate_image_node(
 
     manager = ArtifactManager()
     game_draft_reference = state.get("game_logic_draft")
-    if (
+    validation_reference = state.get("game_validation_result")
+    game_failed = (
         game_draft_reference is not None
-        and (draft := manager.read_json(game_draft_reference))["status"] == "failed"
-    ):
+        and manager.read_json(game_draft_reference)["status"] == "failed"
+    )
+    validation = (
+        manager.read_json(validation_reference) if validation_reference is not None else None
+    )
+    validation_failed = validation is not None and (
+        validation["status"] != "passed" and not validation.get("asset_generation_ready", False)
+    )
+    if game_failed or validation_failed:
         ApiUsageRecorder(manager.ensure_project(state["project_id"]), "openai_image").record(
-            {"event": "provider_skipped", "reason": "game_generation_failed"}
+            {
+                "event": "provider_skipped",
+                "reason": "game_generation_failed" if game_failed else "game_validation_failed",
+            }
         )
-        log("게임 구현 실패로 이미지 API 호출을 생략합니다.")
+        log("게임 구현 또는 Unity 검증 실패로 이미지 API 호출을 생략합니다.")
         draft: ImageDraft = {
             "contract_version": CONTRACT_VERSION,
             "draft_id": "image-draft",
             "status": "failed",
             "assets": [],
             "missing_required_asset_ids": [],
-            "notes": ["skipped: game generation failed"],
+            "notes": ["skipped: game generation or Unity validation failed"],
         }
         return {
             "image_draft": manager.write_json(

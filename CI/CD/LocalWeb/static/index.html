@@ -6,9 +6,9 @@
     <title>Team Idle · Game Workflow</title>
     <link rel="icon" type="image/png" href="/static/assets/favicon.png?v=20261127" />
     <link rel="stylesheet" href="/static/styles.css" />
-    <script src="/static/app.js?v=20261129-source-sync-v4" defer></script>
-    <link rel="stylesheet" href="/static/conversation.css?v=20261129-project-import" />
-    <script src="/static/conversation.js?v=20261129-source-sync-v4" defer></script>
+    <script src="/static/app.js?v=20261203-fast-track" defer></script>
+    <link rel="stylesheet" href="/static/conversation.css?v=20261202-generation-error-dialog" />
+    <script src="/static/conversation.js?v=20261201-revision-images" defer></script>
     <script src="/static/sidebar-chick.js?v=20261127-toggle" defer></script>
   </head>
   <body>
@@ -194,13 +194,13 @@
             <p id="agent-settings-help" class="agent-settings__help"></p>
           </fieldset>
           <label class="wide-field checklist-count-field">
-            Feature당 Checklist 항목 수
+            전체 동적 Checklist 항목 수
             <select id="feature-checklist-count" name="feature_checklist_count">
               <option value="10" selected>10개</option><option value="20">20개</option>
               <option value="30">30개</option><option value="40">40개</option>
               <option value="50">50개</option>
             </select>
-            <small>Checklist가 많아질수록 생성 시간이 많이 늘어납니다.</small>
+            <small>핵심 Feature를 우선 검증합니다. 항목이 많을수록 생성 시간이 늘어납니다.</small>
           </label>
           <label class="wide-field">
             이미지 참고 파일 (선택, PNG/JPG, 최대 10 MiB)
@@ -210,11 +210,15 @@
           <div class="action-row wide-field">
             <button id="generate-button" class="primary-button" type="button">Generate</button>
             <button id="test-generate-button" class="test-button" type="button">test-Generate</button>
+            <button id="fast-track-button" class="test-button" type="button">Fast Track</button>
             <button id="stop-button" class="danger-button is-hidden" type="button">Stop · 생성 중단</button>
           </div>
           <p class="mode-help wide-field">
             Generate는 이미지·사운드 적용을 포함한 전체 Flow입니다. test-Generate는 이미지·사운드
-            생성 및 적용을 제외하고 모듈 합성·컴파일·기능·시각 검증을 실행합니다. Codex CLI는
+            생성 및 적용을 제외하고 모듈 합성·컴파일·기능·시각 검증을 실행합니다.
+            Fast Track은 승인된 Feature Checklist를 구현 기준으로 사용하며 이미지·사운드는 적용하지만
+            Unity Test Framework와 최종 게임 품질 검증은 실행하지 않습니다. 결과는 검증되지 않은 초안입니다.
+            Codex CLI는
             Docker의 전용 로그인 볼륨을 사용하며 생성된 Unity 프로젝트 내부에서만 작업합니다.
             Claude Code는 별도 설치와 로그인이 있는 실행 환경에서 동일한 Unity 검증·수정 루프를
             실행합니다.
@@ -306,8 +310,16 @@
         <div class="workflow-progress__track" role="progressbar" aria-label="게임 생성 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span id="progress-fill" class="workflow-progress__fill"></span></div>
       </div>
       </div>
-      <textarea id="project-message" rows="2" disabled aria-label="프로젝트 채팅" placeholder="상단 게임 생성 요청을 입력하고 Generate를 눌러 시작하세요."></textarea><button id="send-project-message" disabled type="button" aria-label="메시지 보내기"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button><small id="composer-help">게임 생성이 완료되면 추가 요청을 보낼 수 있습니다.</small>
+      <div id="revision-image-preview" class="revision-image-preview" hidden></div>
+      <input id="revision-image-input" type="file" accept="image/png,image/jpeg" hidden aria-label="추가 요청 이미지 선택" />
+      <button id="attach-project-image" type="button" disabled aria-label="이미지 첨부" title="PNG 또는 JPG 이미지 첨부">＋</button><textarea id="project-message" rows="2" disabled aria-label="프로젝트 채팅" placeholder="상단 게임 생성 요청을 입력하고 Generate를 눌러 시작하세요."></textarea><button id="send-project-message" disabled type="button" aria-label="메시지 보내기"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button><small id="composer-help">게임 생성이 완료되면 추가 요청을 보낼 수 있습니다.</small>
     </div>
+    <dialog id="generation-error-dialog" aria-labelledby="generation-error-title" aria-describedby="generation-error-message">
+      <p class="section-label">GENERATION / ERROR</p>
+      <h2 id="generation-error-title">게임 생성 요청을 확인해주세요</h2>
+      <p id="generation-error-message"></p>
+      <div class="generation-error-actions"><button id="close-generation-error" class="primary-button" type="button" autofocus>확인</button></div>
+    </dialog>
     <dialog id="delete-project-dialog" aria-labelledby="delete-project-title" aria-describedby="delete-project-description">
       <p class="section-label">PROJECT / DELETE</p>
       <h2 id="delete-project-title">대화를 삭제할까요?</h2>

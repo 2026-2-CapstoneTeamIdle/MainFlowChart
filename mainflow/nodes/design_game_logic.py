@@ -34,15 +34,18 @@ from game_pipeline.agent_sound_assets import with_agent_sound_assets
 from game_pipeline.agent_visual_assets import with_agent_visual_assets
 from game_pipeline.condition_visual_assets import with_condition_visual_assets
 from game_pipeline.feature_contract import build_feature_contract
+from game_pipeline.final_design_assets import reconcile_final_design_assets
 from game_pipeline.gameplay_contracts import (
     build_pacing_contract,
     build_ui_contract,
     trim_compact_platformer_spec,
+    validate_implementation_contracts,
 )
 from game_pipeline.presentation_sound_assets import with_presentation_sound_assets
 from game_pipeline.presentation_ui_assets import with_presentation_ui_assets
 from game_pipeline.project_context_index import build_project_context_index
 from game_pipeline.repair_loop import validate_and_repair
+from game_pipeline.requirement_traceability import requirement_traceability
 from game_pipeline.requirement_constraints import forbids_player_projectiles
 from game_pipeline.scene_visual_assets import with_scene_visual_assets
 from game_pipeline.unity_project_validator import UnityProjectValidator
@@ -74,6 +77,7 @@ def design_game_logic_node(
     log("게임 로직을 설계합니다. (이미지/사운드는 임시 에셋으로 가정)")
 
     manager = ArtifactManager()
+    fast_track = os.environ.get("MAINFLOW_FAST_TRACK") == "1"
     request = cast(ParsedRequest, manager.read_json(state["parsed_request"]))
     logic_analysis = cast(LogicAnalysis, manager.read_json(state["logic_analysis"]))
 
@@ -95,6 +99,7 @@ def design_game_logic_node(
     )
     game_spec = trim_compact_platformer_spec(game_spec, request["condition"])
     game_spec = with_condition_visual_assets(game_spec, request["condition"])
+    base_asset_ids = {item["asset_id"] for item in game_spec["asset_requirements"]}
     variation_seed = os.environ.get("MAINFLOW_GENERATION_SEED", "").strip() or state["project_id"]
     log(f"이번 실행의 콘텐츠 변형 시드: {variation_seed}")
     design = build_game_logic_design(
@@ -236,6 +241,44 @@ def design_game_logic_node(
         if agent_harness_enabled:
             design = prepare_design_for_codex(design)
 
+        # The staged planner can change placed objects and feedback cues. The preliminary
+        # requests above were built from the safety plan; replace their derived entries
+        # with requirements from the final validated design before implementation starts.
+        game_spec = reconcile_final_design_assets(design, game_spec, base_asset_ids)
+        image_request = unity_generator.build_asset_request(
+            design,
+            "image",
+            image_style=request["image_style"],
+            mood_style=request["mood_style"],
+            viewpoint=request["viewpoint"],
+            reference_image=request["custom_image"],
+        )
+        sound_request = unity_generator.build_asset_request(
+            design,
+            "sound",
+            image_style=request["image_style"],
+            mood_style=request["mood_style"],
+            viewpoint=request["viewpoint"],
+            reference_image=None,
+        )
+        image_request_reference = manager.write_json(
+            state["project_id"],
+            "game",
+            "asset_requests/image_asset_request.json",
+            image_request,
+            producer="design_game_logic",
+            overwrite=True,
+        )
+        sound_request_reference = manager.write_json(
+            state["project_id"],
+            "game",
+            "asset_requests/sound_asset_request.json",
+            sound_request,
+            producer="design_game_logic",
+            overwrite=True,
+        )
+        request_references[:] = [image_request_reference, sound_request_reference]
+
         pacing_contract = build_pacing_contract(
             game_spec, design["design_v2"], request["condition"]
         )
@@ -265,6 +308,29 @@ def design_game_logic_node(
                 request_references[0] = image_request_reference
                 log("HUD 패널·상태 아이콘 이미지 요청을 추가합니다: " + ", ".join(hud_art_ids))
 
+        traceability = requirement_traceability(
+            logic_analysis, design, agent_harness=agent_harness_enabled
+        )
+        manager.write_json(
+            state["project_id"],
+            "validation",
+            "design_requirement_traceability.json",
+            traceability,
+            producer="design_game_logic",
+        )
+        if traceability["status"] != "passed":
+            raise ValueError(
+                "User features lost before Unity implementation: "
+                + ", ".join(traceability["missing_feature_ids"])
+            )
+        validate_implementation_contracts(
+            design["design_v2"],
+            pacing_contract,
+            ui_contract,
+            {item["asset_id"] for item in image_request["assets"]},
+            {item["asset_id"] for item in sound_request["assets"]},
+        )
+        log("Unity 구현 전 설계·플레이 시간·UI·에셋 계약 일치 확인 완료")
         design["implementation_tasks"] = build_implementation_tasks(
             design,
             time_budget_seconds=int(
@@ -383,7 +449,9 @@ def design_game_logic_node(
                 # compile/repair loop, and only then report the unresolved required features.
                 # This keeps the diagnostic project compile-clean whenever bounded repair can
                 # fix it, while the overall draft correctly remains failed.
-                if generated_modules:
+                if generated_modules and fast_track:
+                    log("Fast Track: 생성된 모듈의 부분 Unity 검증을 생략합니다.")
+                elif generated_modules:
                     successful_ids = [module["module_id"] for module in generated_modules]
                     failed_ids = {module_id for module_id, _ in feature_generation_failures}
                     partial_design = deepcopy(design)
@@ -508,6 +576,26 @@ def design_game_logic_node(
             ),
             evidence=lambda result: f"generated Unity project at {result.project_root}",
         )
+        if fast_track:
+            checklist_path = (
+                workspace_project_root
+                / "validation"
+                / "feature_checklists"
+                / "generated"
+                / "checklist.json"
+            )
+            if not checklist_path.is_file():
+                raise ValueError(
+                    "Fast Track requires generated feature checklists before implementation"
+                )
+            checklist_destination = (
+                generation.project_root
+                / UnityProjectGenerator.DESIGN_DOCUMENT_ROOT
+                / "feature_checklist.json"
+            )
+            checklist_destination.parent.mkdir(parents=True, exist_ok=True)
+            checklist_destination.write_bytes(checklist_path.read_bytes())
+            log("Fast Track: 승인된 Feature Checklist를 Unity 구현 입력으로 전달합니다.")
         if agent_harness_enabled:
             _synchronize_agent_asset_contracts(
                 generation.project_root, design, image_request, sound_request
@@ -845,7 +933,8 @@ def design_game_logic_node(
             producer="design_game_logic",
         )
 
-        log("Unity 컴파일·Play Mode 검증 후 필요하면 생성 코드를 수정합니다.")
+        if not agent_harness_enabled and not fast_track:
+            log("Unity 컴파일·Play Mode 검증 후 필요하면 생성 코드를 수정합니다.")
 
         def validate_unity_project():
             return validate_and_repair(
@@ -864,29 +953,10 @@ def design_game_logic_node(
                 ),
             )
 
-        if agent_harness_enabled:
-            assert agent_harness is not None
-            agent_result = development_loop.run_task(
-                "unity-playmode-validation",
-                lambda: agent_harness.validate_and_repair(
-                    project_root=generation.project_root,
-                    design=design,
-                    request=request,
-                ),
-                evidence=lambda result: (
-                    "CLI agent implementation passed authoritative Unity validation after "
-                    f"{len(result.repair_results)} repair iteration(s)"
-                ),
-            )
-            add_agent_visuals([result.final_response for result in agent_result.repair_results])
-            add_agent_sounds([result.final_response for result in agent_result.repair_results])
-            manager.write_json(
-                state["project_id"],
-                "validation",
-                f"{audit_name}/harness_result.json",
-                agent_result.to_dict(),
-                producer="design_game_logic",
-            )
+        if fast_track:
+            log("Fast Track: Unity Test Framework와 Play Mode 검증을 생략합니다.")
+        elif agent_harness_enabled:
+            log("구현된 Unity 프로젝트의 컴파일·Play Mode 검증을 validate_game 단계로 넘깁니다.")
         else:
             design, generation = development_loop.run_task(
                 "unity-playmode-validation",
@@ -915,15 +985,16 @@ def design_game_logic_node(
             ),
             producer="design_game_logic",
         )
-        development_loop.mark_passed(
-            "quality-evaluation",
-            (
-                f"objective quality score {quality_report['score']}/100 "
-                f"(threshold {quality_report['threshold']})"
-                if quality_report is not None
-                else "Unity validation passed; objective telemetry was unavailable in static mode"
-            ),
-        )
+        if not agent_harness_enabled and not fast_track:
+            development_loop.mark_passed(
+                "quality-evaluation",
+                (
+                    f"objective quality score {quality_report['score']}/100 "
+                    f"(threshold {quality_report['threshold']})"
+                    if quality_report is not None
+                    else "Unity validation passed; objective telemetry was unavailable in static mode"
+                ),
+            )
         if design["generated_modules"]:
             design_reference = manager.write_json(
                 state["project_id"],
@@ -939,7 +1010,8 @@ def design_game_logic_node(
                 lambda: unity_generator.create_archive(generation.project_root),
                 evidence=lambda content: f"created deterministic archive with {len(content)} bytes",
             )
-        development_loop.require_complete()
+        if not agent_harness_enabled and not fast_track:
+            development_loop.require_complete()
         design["implementation_tasks"] = development_loop.snapshot()
         unity_generator.update_implementation_tasks(
             generation.project_root,
@@ -948,7 +1020,11 @@ def design_game_logic_node(
         design_reference = manager.write_json(
             state["project_id"],
             "game",
-            "completed_game_logic_design.json",
+            (
+                "implemented_game_logic_design.json"
+                if agent_harness_enabled
+                else "completed_game_logic_design.json"
+            ),
             design,
             producer="design_game_logic",
         )
@@ -999,9 +1075,15 @@ def design_game_logic_node(
                 "Agent Harness로 전체 Unity 프로젝트 구현"
             )
         notes.append(f"씬 Blueprint 제공자: {design['game_blueprint']['source']}")
-        notes.append(
-            f"개발 작업 {len(design['implementation_tasks']['tasks'])}개 실행 및 증거 기록 완료"
-        )
+        if agent_harness_enabled:
+            notes.append(
+                f"개발 작업 {len(design['implementation_tasks']['tasks'])}개 중 "
+                "Unity 검증 작업은 후속 단계에서 완료"
+            )
+        else:
+            notes.append(
+                f"개발 작업 {len(design['implementation_tasks']['tasks'])}개 실행 및 증거 기록 완료"
+            )
         image_asset_ids = [item["asset_id"] for item in image_request["assets"]]
         sound_asset_ids = [item["asset_id"] for item in sound_request["assets"]]
         draft: GameLogicDraft = {

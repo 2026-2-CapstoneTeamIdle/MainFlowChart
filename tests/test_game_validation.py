@@ -795,7 +795,6 @@ class GameFailureIsolationTest(unittest.TestCase):
                     "stage_background",
                     "hud_panel_frame",
                     "hud_icon_health",
-                    "hud_icon_currency",
                     "hud_icon_objective",
                     "visual_time_gate",
                 ],
@@ -851,7 +850,7 @@ class GameFailureIsolationTest(unittest.TestCase):
                 "scene_object_prefix:TimeGate_",
             )
             harness.implement_project.assert_called_once()
-            harness.validate_and_repair.assert_called_once()
+            harness.validate_and_repair.assert_not_called()
 
     def test_one_generated_feature_failure_does_not_skip_later_features(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

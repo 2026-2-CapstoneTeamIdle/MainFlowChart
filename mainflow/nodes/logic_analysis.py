@@ -284,8 +284,11 @@ def logic_analysis_node(state: LogicAnalysisAgentInput) -> LogicAnalysisAgentOut
         report = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_PROJECT_REPORT", "")
         if report:
             Path(report).write_text(state["project_id"], encoding="utf-8")
+        selected_total = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS")
         selected_count = os.environ.get("MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE")
-        if selected_count:
+        if selected_total:
+            log(f"핵심 Feature의 Checklist를 전체 최대 {selected_total}개 작성합니다.")
+        elif selected_count:
             log(f"승인된 Feature별 Checklist를 Feature당 {selected_count}개 작성합니다.")
         else:
             log("승인된 Feature별 Checklist를 Feature당 기본 10개 항목부터 작성합니다.")
@@ -325,7 +328,7 @@ def logic_analysis_node(state: LogicAnalysisAgentInput) -> LogicAnalysisAgentOut
                 "FEATURE_CHECKLIST_PREPARATION_FAILED: " + str(error)[:3000]
             ) from error
         else:
-            log("모든 Feature Checklist 작성 완료 · 게임 구현을 시작합니다.")
+            log("선정된 핵심 Feature Checklist 작성 완료 · 게임 구현을 시작합니다.")
     return {
         "logic_analysis": manager.write_json(
             state["project_id"],
