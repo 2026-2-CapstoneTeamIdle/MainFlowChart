@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +17,7 @@ from game_pipeline.gemini_feature_generator import (
     resolve_feature_provider_from_environment,
 )
 from game_pipeline.codex_cli.structured_json_client import CodexStructuredJsonClient
+from game_pipeline.feature_language import repair_generated_feature_language, text_fingerprint
 from mainflow.contracts import FeatureRequirement, GameGenre, Viewpoint
 
 MAX_INFERRED_FEATURES = 30
@@ -225,6 +225,14 @@ class GenreFeatureEnricher:
                     ),
                     schema,
                 )
+                response = repair_generated_feature_language(
+                    self.client,
+                    response,
+                    schema,
+                    fields=frozenset(
+                        {"name", "description", "rationale", "acceptance_criteria", "checklist"}
+                    ),
+                )
             except (RuntimeError, TypeError, ValueError) as error:
                 failed_requests.append(
                     {
@@ -408,6 +416,9 @@ class GenreFeatureEnricher:
         return (
             "You are a senior game systems designer performing requirement closure before "
             "detailed Unity design. This is one bounded request in a multi-request analysis. "
+            "Write all user-facing feature names, descriptions, rationales, acceptance "
+            "criteria, and checklist entries in natural Korean. Keep English only for "
+            "technical terms and exact identifiers; never switch to any other language. "
             "Produce only the closure_kind named by closure_scope and return no more than "
             f"{request_feature_limit} features. {scope_instruction} "
             "Do not merely paraphrase the requested behavior. For example, an "
@@ -587,7 +598,7 @@ def _feature_fingerprint(name: str, description: str) -> str:
 
 
 def _normalize_feature_text(value: str) -> str:
-    return re.sub(r"[^0-9a-zA-Z가-힣]+", "", value).casefold()
+    return text_fingerprint(value)
 
 
 def _semantically_overlaps(suggestion: Mapping[str, str], existing: FeatureRequirement) -> bool:

@@ -47,6 +47,72 @@ class FakeStructuredClient:
 
 
 class GenreFeatureEnricherTest(unittest.TestCase):
+    def test_foreign_genre_feature_is_repaired_before_publishing(self) -> None:
+        foreign = {
+            "features": [
+                {
+                    "name": "敵人受傷",
+                    "description": "敵人受到攻擊後生命值下降。",
+                    "rationale": "攻擊必須有可見的結果。",
+                    "acceptance_criteria": "敵人生命值在命中後下降。",
+                    "checklist": {
+                        "preconditions": ["敵人存在。"],
+                        "steps": ["攻擊敵人。"],
+                        "expected_results": ["敵人生命值下降。"],
+                        "failure_signals": ["敵人生命值不變。"],
+                    },
+                    "closure_kind": "user_requirement_dependency",
+                    "supports_feature_ids": ["feature-01"],
+                    "dependency_role": "interaction_consequence",
+                    "implementation_kind": "scene_binding",
+                    "target_mechanics": ["health_damage"],
+                }
+            ]
+        }
+        repaired = deepcopy(foreign)
+        item = repaired["features"][0]
+        item.update(
+            name="적 피격",
+            description="공격이 적에게 명중하면 체력이 감소한다.",
+            rationale="공격 결과가 실제 적 상태에 반영돼야 한다.",
+            acceptance_criteria="공격 명중 후 적 체력이 감소한다.",
+            checklist={
+                "preconditions": ["적이 존재한다."],
+                "steps": ["적을 공격한다."],
+                "expected_results": ["적 체력이 감소한다."],
+                "failure_signals": ["적 체력이 변하지 않는다."],
+            },
+        )
+
+        class SequenceClient:
+            def __init__(self) -> None:
+                self.responses = [foreign, repaired, {"features": []}]
+                self.prompts: list[str] = []
+
+            def generate_json(self, prompt: str, schema: Mapping[str, Any]) -> Mapping[str, Any]:
+                self.prompts.append(prompt)
+                return self.responses.pop(0)
+
+        client = SequenceClient()
+        existing: list[FeatureRequirement] = [
+            {
+                "feature_id": "feature-01",
+                "name": "자동 공격",
+                "description": "플레이어가 적을 자동으로 공격한다.",
+                "source_text": "적을 자동 공격한다.",
+            }
+        ]
+        result = GenreFeatureEnricher(client, "codex_cli").enrich(
+            genre="뱀서류",
+            viewpoint="탑다운",
+            user_condition="적을 자동 공격한다.",
+            core_loop="적을 공격하며 생존한다.",
+            existing_features=existing,
+        )
+        self.assertEqual(result.features[1]["name"], "적 피격")
+        self.assertEqual(result.features[1]["checklist"]["steps"], ["적을 공격한다."])
+        self.assertEqual(len(client.prompts), 3)
+
     def test_preserves_successful_batches_when_later_request_fails(self) -> None:
         class PartialClient:
             def __init__(self) -> None:

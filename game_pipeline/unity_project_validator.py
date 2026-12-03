@@ -45,6 +45,44 @@ class UnityValidationOutcome:
         return "failed" if has_error or has_failed_check else "passed"
 
 
+def _attachable_component_filename_mismatches(project_root: Path) -> list[str]:
+    """Find components whose source filename prevents Unity prefab serialization."""
+
+    assets = project_root / "Assets"
+    if not assets.is_dir():
+        return []
+    attached: set[str] = set()
+    declarations: dict[str, set[str]] = {}
+    for source in assets.rglob("*.cs"):
+        try:
+            content = source.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            continue
+        attached.update(re.findall(r"\bAddComponent\s*<\s*(\w+)\s*>", content))
+        for name in re.findall(r"\bclass\s+(\w+)\s*:\s*[\w.,<>\s]+", content):
+            declarations.setdefault(name, set()).add(source.relative_to(project_root).as_posix())
+    mismatches = []
+    template_assets = Path(__file__).resolve().parents[1] / "unity_template" / "Assets"
+    for name in sorted(attached & declarations.keys()):
+        paths = declarations[name]
+        if any(Path(path).stem == name for path in paths):
+            continue
+        for path in sorted(paths):
+            if "/Editor/" in path or "/Tests/" in path:
+                continue
+            template_file = template_assets / Path(path).relative_to("Assets")
+            if template_file.is_file() and re.search(
+                rf"\bclass\s+{re.escape(name)}\s*:",
+                template_file.read_text(encoding="utf-8-sig"),
+            ):
+                continue
+            mismatches.append(
+                f"{name} is attached with AddComponent but declared in {path}; "
+                f"move the component to {name}.cs before prefab assembly."
+            )
+    return mismatches
+
+
 class UnityProjectValidator:
     """Run deterministic structure checks and optional Unity batch validation."""
 
@@ -130,6 +168,25 @@ class UnityProjectValidator:
             project_root, draft, request, allow_failed_diagnostic=allow_failed_diagnostic
         )
         if outcome.status == "failed":
+            return outcome
+        mismatches = _attachable_component_filename_mismatches(root)
+        if mismatches:
+            detail = "\n".join(mismatches[:20])
+            outcome.checks.append(
+                {
+                    "criterion_id": "unity.component_filename",
+                    "passed": False,
+                    "message": "Unity component class/file names must match before prefab assembly",
+                }
+            )
+            outcome.issues.append(
+                {
+                    "code": "UNITY_COMPONENT_FILENAME_MISMATCH",
+                    "severity": "error",
+                    "message": detail,
+                }
+            )
+            outcome.unity_log = f"UNITY_COMPONENT_FILENAME_MISMATCH:\n{detail}"
             return outcome
         try:
             cache_key = self._validation_cache_key(root, draft, request, allow_failed_diagnostic)

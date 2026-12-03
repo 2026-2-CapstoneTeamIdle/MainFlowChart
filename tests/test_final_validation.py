@@ -400,7 +400,43 @@ class FinalValidationTest(unittest.TestCase):
             }
             result = self.run_final()
         self.assertEqual(result["status"], "failed")
+        self.assertTrue(
+            any(issue["code"] == "FINAL_EVIDENCE_INCONCLUSIVE" for issue in result["issues"])
+        )
         repair.assert_not_called()
+
+    def test_skipped_assets_do_not_trigger_late_unity_repair(self):
+        image = self.manager.read_json(self.state["image_validation_result"])
+        image["status"] = "failed"
+        self.put("image_validation_result", image)
+        self.outcome.issues.append(
+            {"code": "UNITY_RUNTIME_TEST_FAILED", "severity": "error", "message": "UI click failed"}
+        )
+        with patch(
+            "mainflow.nodes.final_validation.repair_with_configured_agent_harness"
+        ) as repair:
+            result = self.run_final()
+        self.assertEqual(result["status"], "failed")
+        repair.assert_not_called()
+
+    def test_explicit_asset_binding_criterion_uses_post_asset_report(self):
+        logic = self.manager.read_json(self.state["logic_analysis"])
+        logic["criteria"][0] = {
+            "criterion_id": "logic-jump",
+            "target": "game",
+            "description": "Jump sound is registered and bound",
+            "required": True,
+            "verification_kind": "asset_binding",
+            "asset_ids": ["jump"],
+        }
+        self.put("logic_analysis", logic)
+        with (
+            patch.dict(os.environ, {"MAINFLOW_GAME_BUILDER": "codex_cli"}),
+            patch("mainflow.nodes.final_validation.audit_feature_evidence") as audit,
+        ):
+            result = self.run_final()
+        self.assertEqual(result["status"], "passed")
+        audit.assert_not_called()
 
     def test_execution_stability_uses_unity_results_instead_of_source_audit(self):
         logic = self.manager.read_json(self.state["logic_analysis"])

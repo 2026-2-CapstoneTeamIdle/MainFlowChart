@@ -54,6 +54,12 @@ namespace TeamIdle.GameTemplate.Editor
             Debug.Log("UNITY_TEMPLATE_BUILD_OK");
         }
 
+        public static void BuildForPreview()
+        {
+            BuildTemplate();
+            Debug.Log("UNITY_PREVIEW_SCENE_READY");
+        }
+
         private static void BuildTemplate()
         {
             EnsureAssetFolder("Assets/Scenes");

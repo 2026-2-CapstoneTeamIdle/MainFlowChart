@@ -59,7 +59,7 @@ def build_design_v2(
     changing downstream file names.
     """
 
-    intent = design_intent.strip() or "장르의 핵심 루프를 3~5분 동안 체험하는 게임"
+    intent = design_intent.strip() or "장르의 핵심 루프를 체험하는 게임"
     image_ids = [
         item["asset_id"]
         for item in game_spec["asset_requirements"]
@@ -437,6 +437,23 @@ def _presentation_plan(
             for transition in plan["state_transitions"]
             if transition != "playing -> failed"
         ]
+    if not any(word in intent.lower() for word in ("pause", "일시 정지", "일시정지", "정지 메뉴")):
+        plan["ui_screens"] = [screen for screen in plan["ui_screens"] if screen != "pause"]
+        plan["screen_requirements"] = [
+            screen for screen in plan["screen_requirements"] if screen["screen_id"] != "pause"
+        ]
+    if not any(word in intent.lower() for word in ("score", "점수", "스코어")):
+        for region in plan["hud_layout"]:
+            region["visible_data"] = [value for value in region["visible_data"] if value != "score"]
+        for screen in plan["screen_requirements"]:
+            screen["required_elements"] = [
+                value for value in screen["required_elements"] if value != "score summary"
+            ]
+    if not any(word in intent.lower() for word in ("ability", "능력", "스킬", "대시", "dash")):
+        for region in plan["hud_layout"]:
+            region["visible_data"] = [
+                value for value in region["visible_data"] if value != "current ability state"
+            ]
     return plan
 
 
@@ -446,9 +463,9 @@ def validate_design_v2(bundle: DesignV2Bundle) -> None:
     compact = bundle["level_plan"]["genre"] == "Platformer" and compact_platformer_requested(
         bundle["game_design"]["player_experience"]
     )
-    minimum_minutes = 0 if compact else 3
-    if bundle["game_design"]["target_play_minutes"] < minimum_minutes:
-        raise ValueError(f"target_play_minutes must be at least {minimum_minutes}")
+    requested_minutes = requested_play_minutes(bundle["game_design"]["player_experience"])
+    if bundle["game_design"]["target_play_minutes"] != requested_minutes:
+        raise ValueError("target_play_minutes must match the explicitly requested playtime")
     stats = {item["stat_id"]: item for item in bundle["balance_plan"]["stats"]}
     genre = bundle["level_plan"]["genre"]
     player_health = stats.get("base_health" if genre == "TowerDefense" else "player_health")

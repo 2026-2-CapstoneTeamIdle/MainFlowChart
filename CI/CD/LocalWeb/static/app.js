@@ -125,6 +125,13 @@ function showToast(message, error = false) {
   toastTimer = window.setTimeout(() => { toast.className = "toast"; }, error ? 8000 : 3500);
 }
 
+function showGenerationError(message) {
+  const dialog = document.querySelector("#generation-error-dialog");
+  document.querySelector("#generation-error-message").textContent = message;
+  if (!dialog.open) dialog.showModal();
+  document.querySelector("#close-generation-error").focus();
+}
+
 function replaceSelectOptions(select, entries, selectedValue) {
   select.replaceChildren();
   entries.forEach(([value, label]) => {
@@ -683,7 +690,7 @@ async function startJob(mode) {
     renderJob(job);
     startPolling();
   } catch (error) {
-    showToast(error.message, true);
+    showGenerationError(error.message);
     setRunButtons(false);
   } finally {
     window.dispatchEvent(new CustomEvent("mainflow:submitting", { detail: false }));
@@ -913,8 +920,11 @@ function renderResultSummary(job) {
   resultSummary.dataset.status = job.status === "completed" ? "success" : "failure";
   resultAgentName.textContent = job.game_builder === "claude_code" ? "Claude Code" : job.game_builder === "codex_cli" ? "Codex" : "겜만툴 Agent";
   if (job.status === "completed") {
-    resultSummaryTitle.textContent = "게임 생성이 완료됐습니다.";
-    resultSummaryMessage.textContent = "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
+    const fastTrack = job.mode === "fast-track";
+    resultSummaryTitle.textContent = fastTrack ? "Fast Track 초안이 생성됐습니다." : "게임 생성이 완료됐습니다.";
+    resultSummaryMessage.textContent = fastTrack
+      ? "체크리스트를 기준으로 Unity 프로젝트를 생성하고 에셋을 적용했습니다. Unity Test Framework와 게임 품질 검증은 실행하지 않았으므로 Editor에서 직접 확인해 주세요."
+      : "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
     resultSummaryDetail.textContent = hasProject
       ? "바꾸고 싶은 부분이 있다면 아래 채팅으로 추가 요청을 보낼 수 있습니다."
       : "생성 결과와 세부 검증 내역은 위 작업 기록에서 확인할 수 있습니다.";
@@ -975,7 +985,7 @@ function renderPreviewButton(job) {
   const canPreview = ["completed", "failed"].includes(job.status) && Boolean(job.project_id);
   previewButton.classList.toggle("is-hidden", !canPreview);
   previewButton.disabled = !canPreview || job.preview_status === "building" || job.revision_status === "running";
-  if (job.preview_status === "ready") {
+  if (job.preview_status === "ready" && !job.preview_stale) {
     previewButton.textContent = "Preview 플레이";
     previewButton.title = job.status === "failed"
       ? "검증에 실패한 현재 Unity 프로젝트를 WebGL로 실행합니다."
@@ -1071,7 +1081,7 @@ async function openProjectFolder() {
 async function openOrBuildPreview() {
   if (!currentJobId || !currentJob) return;
   const requestedJobId = currentJobId;
-  if (currentJob.preview_status === "ready" && currentJob.preview_url) {
+  if (currentJob.preview_status === "ready" && !currentJob.preview_stale && currentJob.preview_url) {
     const previewUrl = currentJob.preview_url;
     const previewWindow = window.open("about:blank", "_blank");
     if (!previewWindow) { showToast("Preview 팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.", true); return; }
@@ -1416,6 +1426,7 @@ async function decide(action) {
 function setRunButtons(disabled) {
   document.querySelector("#generate-button").disabled = disabled;
   document.querySelector("#test-generate-button").disabled = disabled;
+  document.querySelector("#fast-track-button").disabled = disabled;
 }
 
 function originLabel(origin) {
@@ -1484,6 +1495,8 @@ requestForm.addEventListener("submit", (event) => event.preventDefault());
 document.querySelector("#save-models").addEventListener("click", () => saveModels().catch((error) => showToast(error.message, true)));
 document.querySelector("#generate-button").addEventListener("click", () => startJob("generate"));
 document.querySelector("#test-generate-button").addEventListener("click", () => startJob("test-generate"));
+document.querySelector("#fast-track-button").addEventListener("click", () => startJob("fast-track"));
+document.querySelector("#close-generation-error").addEventListener("click", () => document.querySelector("#generation-error-dialog").close());
 document.querySelector("#confirm-button").addEventListener("click", () => decide("confirm"));
 document.querySelector("#reject-button").addEventListener("click", () => decide("reject"));
 openUnityButton.addEventListener("click", openUnityEditor);

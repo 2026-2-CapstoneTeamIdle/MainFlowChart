@@ -258,7 +258,7 @@ class UploadedImage(BaseModel):
 
 
 class GenerationRequest(BaseModel):
-    mode: Literal["generate", "test-generate"]
+    mode: Literal["generate", "test-generate", "fast-track"]
     game_builder: Literal["pipeline", "codex_cli", "claude_code"] = "pipeline"
     agent_model: str | None = Field(
         default=None,
@@ -323,7 +323,14 @@ class FeatureRejectRequest(BaseModel):
 
 
 class ProjectRevisionRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(default="", max_length=8000)
+    image: UploadedImage | None = None
+
+    @model_validator(mode="after")
+    def require_content(self) -> ProjectRevisionRequest:
+        if not self.message.strip() and self.image is None:
+            raise ValueError("추가 요청 내용이나 이미지를 선택하세요.")
+        return self
 
 
 class ProjectConversationUpdate(BaseModel):
@@ -617,6 +624,9 @@ class WorkflowJob:
                 "error": self.error,
                 "cancel_requested": self.cancel_requested,
                 "preview_status": self.preview_status,
+                "preview_stale": bool(self.project_id)
+                and self.preview_status == "ready"
+                and _preview_is_stale(str(self.project_id)),
                 "preview_url": self.preview_url,
                 "preview_error": self.preview_error,
                 "preview_progress_percent": self.preview_progress_percent,
@@ -1237,11 +1247,11 @@ class WorkflowJobManager:
             raise FileNotFoundError("생성된 Unity 프로젝트를 찾을 수 없습니다.")
         return project_root
 
-    def revise(self, job_id: str, message: str) -> WorkflowJob:
+    def revise(self, job_id: str, message: str, image: UploadedImage | None = None) -> WorkflowJob:
         job = self.get(job_id)
         message = message.strip()
-        if not message:
-            raise ValueError("추가 요청을 입력하세요.")
+        if not message and image is None:
+            raise ValueError("추가 요청 내용이나 이미지를 선택하세요.")
         with job.lock:
             if job.status not in {"completed", "failed"} or job.preview_status == "building":
                 raise ValueError("게임 생성과 Preview 빌드가 끝난 뒤 수정할 수 있습니다.")
@@ -1259,13 +1269,19 @@ class WorkflowJobManager:
             ):
                 raise ValueError("이전 수정 결과를 원본 프로젝트에 반영한 뒤 다시 요청해 주세요.")
             root = self._unity_project_root(job_id)
+            attachment = _save_revision_image(root, image) if image is not None else None
             job.revision_status = "running"
             revision_id = uuid.uuid4().hex
             job.active_revision_id = revision_id
             job.cancel_requested = False
-            job.revision_messages.append(
-                {"role": "user", "content": message, "log_start": job.log_offset + len(job.logs)}
-            )
+            user_message: dict[str, Any] = {
+                "role": "user",
+                "content": message,
+                "log_start": job.log_offset + len(job.logs),
+            }
+            if attachment is not None:
+                user_message["attachment"] = attachment
+            job.revision_messages.append(user_message)
             job.preview_status = "unavailable"
             job.preview_url = None
             job.persist_state()
@@ -1273,6 +1289,37 @@ class WorkflowJobManager:
             target=self._run_revision, args=(job, root, revision_id), daemon=True
         ).start()
         return job
+
+    def revision_image(self, job_id: str, attachment_id: str) -> tuple[Path, str]:
+        if not re.fullmatch(r"[a-f0-9]{32}", attachment_id):
+            raise ValueError("잘못된 이미지 ID입니다.")
+        job = self.get(job_id)
+        with job.lock:
+            attachment = next(
+                (
+                    message["attachment"]
+                    for message in job.revision_messages
+                    if isinstance(message.get("attachment"), dict)
+                    and message["attachment"].get("id") == attachment_id
+                ),
+                None,
+            )
+            if attachment is None:
+                raise FileNotFoundError("첨부 이미지를 찾을 수 없습니다.")
+            media_type = attachment.get("media_type")
+            if media_type not in {"image/png", "image/jpeg"}:
+                raise ValueError("지원하지 않는 이미지 형식입니다.")
+            suffix = ".png" if media_type == "image/png" else ".jpg"
+            path = (
+                self._unity_project_root(job_id)
+                / ".mainflow"
+                / "attachments"
+                / "revisions"
+                / f"{attachment_id}{suffix}"
+            )
+            if not path.is_file():
+                raise FileNotFoundError("첨부 이미지를 찾을 수 없습니다.")
+            return path, media_type
 
     def project_export_file(self, job_id: str, path: str, snapshot: str | None = None) -> Path:
         job = self.get(job_id)
@@ -1553,9 +1600,7 @@ class WorkflowJobManager:
         environment = self.settings.process_environment()
         environment["MAINFLOW_APPROVED_LOGIC_ANALYSIS"] = str(approved_logic_path)
         environment["MAINFLOW_EARLY_FEATURE_CHECKLISTS"] = "1"
-        environment["MAINFLOW_FEATURE_CHECKLIST_ITEMS_PER_FEATURE"] = str(
-            job.feature_checklist_count
-        )
+        environment["MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS"] = str(job.feature_checklist_count)
         environment["MAINFLOW_FEATURE_CHECKLIST_PROJECT_REPORT"] = str(
             job.job_root / "checklist_project_id.txt"
         )
@@ -1580,7 +1625,9 @@ class WorkflowJobManager:
             str(result_path),
             "--quiet-result",
         ]
-        if job.mode == "test-generate":
+        if job.mode == "fast-track":
+            command.append("--fast-track")
+        elif job.mode == "test-generate":
             command.append("--game-test")
         else:
             command.append("--skip-visual-validation")
@@ -1699,6 +1746,28 @@ def _is_cancelled(job: WorkflowJob) -> bool:
         return job.cancel_requested or job.status in {"cancelling", "cancelled"}
 
 
+def _preview_is_stale(project_id: str) -> bool:
+    if not PROJECT_ID_PATTERN.fullmatch(project_id):
+        return False
+    project_root = WORKSPACE_ROOT / project_id / "game"
+    preview = project_root / "webgl" / "index.html"
+    unity_generated = project_root / "unity_project" / "Assets" / "GameTemplate" / "Generated"
+    request = unity_generated / "GenerationRequest.json"
+    scene = project_root / "unity_project" / "Assets" / "Scenes" / "Bootstrap.unity"
+    manifest = unity_generated / "AssetBindingManifest.json"
+    try:
+        if not preview.is_file():
+            return False
+        if request.is_file():
+            return True
+        preview_mtime = preview.stat().st_mtime_ns
+        return any(
+            path.is_file() and path.stat().st_mtime_ns > preview_mtime for path in (scene, manifest)
+        )
+    except OSError:
+        return False
+
+
 def resolve_webgl_preview_file(project_id: str, asset_path: str = "index.html") -> Path:
     """Resolve one published Preview asset without exposing the rest of Workspace."""
 
@@ -1747,6 +1816,14 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
 
 
 def _save_custom_image(job_root: Path, upload: UploadedImage) -> Path:
+    content, suffix = _decode_uploaded_image(upload)
+    stem = SAFE_FILENAME_PATTERN.sub("_", Path(upload.name).stem).strip("._") or "custom_style"
+    destination = job_root / f"{stem}{suffix}"
+    destination.write_bytes(content)
+    return destination
+
+
+def _decode_uploaded_image(upload: UploadedImage) -> tuple[bytes, str]:
     try:
         content = base64.b64decode(upload.data_base64, validate=True)
     except ValueError as error:
@@ -1759,11 +1836,16 @@ def _save_custom_image(job_root: Path, upload: UploadedImage) -> Path:
         raise ValueError("custom image content is not PNG")
     if upload.media_type == "image/jpeg" and not is_jpeg:
         raise ValueError("custom image content is not JPEG")
-    suffix = ".png" if is_png else ".jpg"
-    stem = SAFE_FILENAME_PATTERN.sub("_", Path(upload.name).stem).strip("._") or "custom_style"
-    destination = job_root / f"{stem}{suffix}"
-    destination.write_bytes(content)
-    return destination
+    return content, ".png" if is_png else ".jpg"
+
+
+def _save_revision_image(project_root: Path, upload: UploadedImage) -> dict[str, str]:
+    content, suffix = _decode_uploaded_image(upload)
+    attachment_id = uuid.uuid4().hex
+    directory = project_root / ".mainflow" / "attachments" / "revisions"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{attachment_id}{suffix}").write_bytes(content)
+    return {"id": attachment_id, "name": upload.name, "media_type": upload.media_type}
 
 
 def _configure_game_builder_environment(
@@ -1848,6 +1930,7 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
         summary["failure_stage"] = "workflow_result"
         summary["error_summary"] = "결과 JSON이 객체 형식이 아닙니다."
         return summary
+    summary["mode"] = payload.get("mode")
 
     project_id = payload.get("project_id")
     if isinstance(project_id, str) and re.fullmatch(r"\d{8}_\d{2,}", project_id):
@@ -1888,10 +1971,20 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
     if (
         not failure_messages
         and isinstance(game_validation, dict)
-        and game_validation.get("status") != "passed"
+        and game_validation.get("status") == "failed"
     ):
         summary["failure_stage"] = summary["failure_stage"] or "game_validation"
         failure_messages.extend(_error_messages(game_validation))
+
+    if not failure_messages and summary.get("mode") == "fast-track":
+        for target in ("image", "sound"):
+            asset_validation = payload.get(f"{target}_validation")
+            if isinstance(asset_validation, dict) and asset_validation.get("status") != "passed":
+                summary["failure_stage"] = f"{target}_validation"
+                failure_messages.extend(_error_messages(asset_validation))
+                if not failure_messages:
+                    failure_messages.append(f"{target} 에셋 검증을 통과하지 못했습니다.")
+                break
 
     visual_validation = payload.get("visual_validation")
     if (
@@ -2239,7 +2332,12 @@ def _append_workflow_summary(job: WorkflowJob, summary: dict[str, Any]) -> None:
     job.append_log("[RESULT] ----------------------------------------")
     job.append_log(f"[RESULT] 프로젝트 ID: {project_id}")
     if summary.get("status") == "passed":
-        job.append_log("[RESULT] 결과: 성공")
+        result = (
+            "Fast Track 초안 생성 (Unity 게임 검증 생략)"
+            if summary.get("mode") == "fast-track"
+            else "성공"
+        )
+        job.append_log(f"[RESULT] 결과: {result}")
         return
     stage = summary.get("failure_stage") or "확인되지 않음"
     failed_features = summary.get("failed_features") or []

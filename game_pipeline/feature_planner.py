@@ -57,7 +57,7 @@ def plan_feature_mechanics(
     for index, feature in enumerate(features, start=1):
         if _is_superseded_by_specific_requirement(feature, custom_features):
             continue
-        feature_id = _safe_identifier(feature["feature_id"], f"feature_{index:02d}")
+        feature_id = normalize_feature_id(feature["feature_id"], f"feature_{index:02d}")
         game_feature: GameFeature = {
             "feature_id": feature_id,
             "description": feature["description"],
@@ -185,7 +185,7 @@ def _mapped_mechanics(name: str, genre: GameGenre, description: str = "") -> tup
     return FEATURE_MODULE_MECHANICS.get(name, ())
 
 
-def _safe_identifier(value: str, fallback: str) -> str:
+def normalize_feature_id(value: str, fallback: str) -> str:
     normalized = re.sub(r"[^a-z0-9_]+", "_", value.lower()).strip("_")
     if not normalized or not normalized[0].isalpha():
         return fallback

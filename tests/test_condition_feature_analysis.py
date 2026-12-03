@@ -25,6 +25,44 @@ class FakeStructuredClient:
 
 
 class ConditionFeatureAnalysisTest(unittest.TestCase):
+    def test_foreign_feature_prose_is_repaired_before_preview(self) -> None:
+        original = {
+            "project_name": "星空冒险",
+            "features": [
+                {
+                    "name": "玩家移动",
+                    "description": "玩家按照方向键移动。",
+                    "source_text": "플레이어가 이동한다",
+                    "acceptance_criteria": "玩家在场景中移动。",
+                    "acceptance_items": ["玩家在场景中移动。"],
+                    "implementation_kind": "generate_code",
+                }
+            ],
+        }
+        repaired = {
+            "project_name": "별빛 모험",
+            "features": [
+                {
+                    "name": "플레이어 이동",
+                    "description": "플레이어가 방향키에 따라 이동한다.",
+                    "source_text": "플레이어가 이동한다",
+                    "acceptance_criteria": "플레이어가 씬에서 이동한다.",
+                    "acceptance_items": ["플레이어가 씬에서 이동한다."],
+                    "implementation_kind": "generate_code",
+                }
+            ],
+        }
+        client = FakeStructuredClient([original, repaired])
+        result = ConditionFeatureAnalyzer(client, "codex_cli").analyze(
+            genre="플랫포머",
+            viewpoint="사이드뷰",
+            condition="플레이어가 이동한다.",
+            detected_features=[],
+        )
+        self.assertEqual(result.report["project_name"], "별빛 모험")
+        self.assertEqual(result.features[0]["name"], "플레이어 이동")
+        self.assertEqual(len(client.prompts), 2)
+
     def test_first_analysis_returns_project_title_alongside_features(self) -> None:
         client = FakeStructuredClient(
             {

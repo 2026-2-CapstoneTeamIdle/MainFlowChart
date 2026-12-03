@@ -62,14 +62,14 @@ def trim_compact_platformer_spec(game_spec: GameSpec, condition: str) -> GameSpe
     }
 
 
-def requested_play_minutes(condition: str, *, default: int = 5) -> int:
-    """Use zero for an explicitly compact run with no requested duration."""
+def requested_play_minutes(condition: str) -> int:
+    """Require a playtime target only when the user explicitly requested one."""
 
     for pattern in _DURATION_PATTERNS:
         match = pattern.search(condition)
         if match:
             return max(1, min(30, int(match.group(1))))
-    return 0 if compact_platformer_requested(condition) else default
+    return 0
 
 
 def requested_platform_count(condition: str) -> int | None:
@@ -121,6 +121,41 @@ def checkpoint_respawn_requested(condition: str) -> bool:
     )
 
 
+def validate_implementation_contracts(
+    design: DesignV2Bundle,
+    pacing: dict[str, Any],
+    ui: dict[str, Any],
+    image_asset_ids: set[str],
+    sound_asset_ids: set[str],
+) -> None:
+    """Reject inconsistent design handoffs before an agent edits the Unity project."""
+
+    problems: list[str] = []
+    target_seconds = int(pacing["target_duration_seconds"])
+    minimum_seconds = int(pacing["minimum_normal_play_seconds"])
+    if target_seconds != int(design["game_design"]["target_play_minutes"]) * 60:
+        problems.append("pacing target disagrees with game design")
+    if minimum_seconds < 0 or minimum_seconds > target_seconds:
+        problems.append("pacing minimum exceeds the requested duration")
+    zone_ids = {zone["zone_id"] for zone in design["level_plan"]["zones"]}
+    for segment in pacing["segments"]:
+        if segment["source_zone_id"] is not None and segment["source_zone_id"] not in zone_ids:
+            problems.append(f"pacing segment has no level zone: {segment['source_zone_id']}")
+    for key, id_key in (("hud_regions", "region_id"), ("state_screens", "screen_id")):
+        entries = ui[key]
+        ids = [entry[id_key] for entry in entries]
+        if not entries or len(ids) != len(set(ids)):
+            problems.append(f"UI {key} is empty or contains duplicate IDs")
+    image_missing = set(design["presentation_plan"]["required_image_asset_ids"]) - image_asset_ids
+    sound_missing = set(design["presentation_plan"]["required_sound_asset_ids"]) - sound_asset_ids
+    if image_missing:
+        problems.append("missing image requests: " + ", ".join(sorted(image_missing)))
+    if sound_missing:
+        problems.append("missing sound requests: " + ", ".join(sorted(sound_missing)))
+    if problems:
+        raise ValueError("IMPLEMENTATION_CONTRACT_CONFLICT: " + "; ".join(problems))
+
+
 def build_pacing_contract(
     game_spec: GameSpec, design: DesignV2Bundle, condition: str
 ) -> dict[str, Any]:
@@ -154,15 +189,15 @@ def build_pacing_contract(
         }
         for index in range(progression_units)
     ]
-    compact = genre == "Platformer" and compact_platformer_requested(condition)
+    no_duration_target = target_minutes == 0
     acceptance = [
         "Measure an unaccelerated start-to-result run with real player controls when available; lack of that measurement alone is an evidence limitation.",
         "Never lock a zone boundary or the goal until a minimum timer elapses just to satisfy playtime.",
         "Every segment must contain authored traversal, combat, decisions, or challenge content; repeated movement against a gate does not count.",
         "The final objective and all required collectibles must be reachable from player spawn with the implemented movement abilities.",
     ]
-    if compact:
-        acceptance.append("This short single-stage prototype has no minimum playtime requirement.")
+    if no_duration_target:
+        acceptance.append("No minimum playtime was requested; preserve the authored gameplay loop.")
     else:
         acceptance.insert(
             1,
@@ -174,7 +209,7 @@ def build_pacing_contract(
         "target_play_minutes": target_minutes,
         "target_duration_seconds": target_minutes * 60,
         "minimum_normal_play_seconds": (
-            0 if compact else max(60, round(target_minutes * 60 * 0.75))
+            0 if no_duration_target else max(60, round(target_minutes * 60 * 0.75))
         ),
         "segments": segments,
         "acceptance": acceptance,

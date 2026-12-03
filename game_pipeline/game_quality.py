@@ -132,12 +132,14 @@ def evaluate_game_quality(
     diversity_ratio = min(1.0, archetype_count / 6)
     content_ratio = 1.0 if compact else (density_ratio + diversity_ratio) / 2
     presentation = bundle["presentation_plan"]
+    presentation_target = 7 if "pause" in presentation["ui_screens"] else 6
     presentation_ratio = (
         1.0
         if compact
         else min(
             1.0,
-            (len(presentation["ui_screens"]) + len(presentation["feedback_cues"])) / 7,
+            (len(presentation["ui_screens"]) + len(presentation["feedback_cues"]))
+            / presentation_target,
         )
     )
     difficulties = [zone["difficulty"] for zone in zones]

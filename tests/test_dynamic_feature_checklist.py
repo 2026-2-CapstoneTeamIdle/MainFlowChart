@@ -20,11 +20,13 @@ from game_pipeline.dynamic_feature_checklist import (
     DynamicFeatureChecklistGenerator,
     checklist_matches_approved_features,
     UnityChecklistTestGenerator,
+    _assemble_test_source,
     _validate_test_method_source,
     _runtime_api_context,
     _validate_known_component_calls,
     _validate_project_member_access,
     _validate_unity_object_lookups,
+    _criterion_fingerprint,
     load_generated_checklist,
     persist_generated_checklist,
     persist_generated_feature_test,
@@ -32,6 +34,23 @@ from game_pipeline.dynamic_feature_checklist import (
 from game_pipeline.feature_checklist_validation import FeatureChecklistWorkflow
 from game_pipeline.project_context_index import build_project_context_index
 from mainflow.contracts import LogicAnalysis
+
+
+def test_generated_unity_fixture_loads_game_scene_for_each_test() -> None:
+    checklist = SimpleNamespace(
+        criteria=[object()], test_class_name="GeneratedFeatureChecklist_DFC001"
+    )
+    source = _assemble_test_source(
+        checklist, ["[UnityTest]\npublic IEnumerator DFC001_01_Check() { yield return null; }"]
+    )
+    assert "using System.Linq;" in source
+    assert "[UnitySetUp]" in source
+    assert (
+        'SceneManager.LoadSceneAsync("Assets/Scenes/Bootstrap.unity", LoadSceneMode.Single)'
+        in source
+    )
+    assert "[UnityTearDown]" in source
+    assert "GameBootstrap.Instance" in source
 
 
 class FakeStructuredClient:
@@ -95,13 +114,88 @@ def _logic_analysis_with_thirty_items() -> LogicAnalysis:
 
 
 class DynamicFeatureChecklistTest(unittest.TestCase):
+    def test_total_budget_selects_core_features_and_limits_generated_cases(self) -> None:
+        class CountAwareClient:
+            def generate_json(self, prompt, schema):
+                payload = json.loads(prompt.split("INPUT=", 1)[1])
+                feature_id = payload["target_feature"]["feature_id"]
+                count = schema["properties"]["criteria"]["maxItems"]
+                return {
+                    "criteria": [
+                        {
+                            "feature_ids": [feature_id],
+                            "title": f"{feature_id} rule {index}",
+                            "category": "runtime",
+                            "setup": "Start the scene",
+                            "action": f"Perform action {index}",
+                            "expected": f"Observe state {index}",
+                            "evidence": "Runtime state",
+                        }
+                        for index in range(count)
+                    ]
+                }
+
+        logic = _logic_analysis()
+        logic["features"] = [
+            {
+                **logic["features"][0],
+                "feature_id": f"feature-{index:02d}",
+                "name": f"기능 {index}",
+                "origin": "user" if index <= 6 else "requirement_dependency",
+            }
+            for index in range(1, 17)
+        ]
+        with patch.dict(os.environ, {"MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS": "10"}):
+            checklist = DynamicFeatureChecklistGenerator(CountAwareClient(), "test").generate(
+                project_id="limited", logic_analysis=logic, source_root=Path("missing")
+            )
+            self.assertEqual(len(checklist.criteria), 10)
+            self.assertEqual(len(checklist.feature_checklists), 10)
+            self.assertTrue(checklist_matches_approved_features(checklist, logic, "limited"))
+
+            class OneMethodClient:
+                def generate_json(self, prompt, schema):
+                    self_count = schema["properties"]["methods"]["maxItems"]
+                    expected = json.loads(prompt.split("EXPECTED_IDS=", 1)[1].split("\n", 1)[0])
+                    if self_count != len(expected):
+                        raise AssertionError("method schema does not match selected criteria")
+                    return {
+                        "methods": [
+                            {
+                                "criterion_id": identifier,
+                                "source_code": "Assert.That(true); yield return null;",
+                            }
+                            for identifier in expected
+                        ]
+                    }
+
+            source = UnityChecklistTestGenerator(OneMethodClient(), "test").generate(
+                checklist=checklist.feature_checklists[0], project_root=Path("missing")
+            )
+            self.assertIn('[Category("DynamicFeatureChecklist")]', source)
+
+    def test_foreign_text_does_not_collapse_to_empty_duplicate_fingerprint(self) -> None:
+        first = SimpleNamespace(title="敵人受擊", action="攻擊敵人", expected="生命下降")
+        second = SimpleNamespace(title="敵人死亡", action="擊敗敵人", expected="敵人消失")
+        self.assertNotEqual(_criterion_fingerprint(first), _criterion_fingerprint(second))
+
     def test_unity_assertions_use_nunit_in_generated_fixture(self) -> None:
         method = _validate_test_method_source(
             "UnityEngine.Assertions.Assert.LessOrEqual(1, 2); yield return null;",
             "DFC008_06",
         )
-        self.assertIn("NUnit.Framework.Assert.LessOrEqual(1, 2)", method)
+        self.assertIn(
+            "NUnit.Framework.Assert.That(1, NUnit.Framework.Is.LessThanOrEqualTo(2))",
+            method,
+        )
         self.assertNotIn("UnityEngine.Assertions.Assert", method)
+
+    def test_generated_renderer_visibility_uses_available_unity_members(self) -> None:
+        method = _validate_test_method_source(
+            "Assert.IsTrue(renderer.isActiveAndEnabled); yield return null;",
+            "DFC013_01",
+        )
+        self.assertIn("renderer.enabled && renderer.gameObject.activeInHierarchy", method)
 
     def test_compile_feedback_exposes_exact_missing_method_signature(self) -> None:
         checklist = SimpleNamespace(
@@ -122,6 +216,13 @@ class DynamicFeatureChecklistTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires 2 arguments"):
             _validate_known_component_calls(
                 'var items = new UnityEngine.GameObject("Items").AddComponent<'
+                "TeamIdle.GameTemplate.Common.ItemCollectionSystemModule>(); "
+                'items.TrySpend("gem");',
+                contract,
+            )
+        with self.assertRaisesRegex(ValueError, "requires 2 arguments"):
+            _validate_known_component_calls(
+                "var items = UnityEngine.Object.FindFirstObjectByType<"
                 "TeamIdle.GameTemplate.Common.ItemCollectionSystemModule>(); "
                 'items.TrySpend("gem");',
                 contract,
@@ -259,6 +360,23 @@ class DynamicFeatureChecklistTest(unittest.TestCase):
         self.assertIn("Assert.That(true)", source)
         with self.assertRaisesRegex(ValueError, "requires an executable assertion"):
             _validate_test_method_source("yield return null;", "DFC001_01")
+
+    def test_test_body_rejects_unconditional_failure(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unconditional failure"):
+            _validate_test_method_source(
+                'Assert.That(false, Is.True, "not testable"); yield return null;',
+                "DFC001_01",
+            )
+
+    def test_test_body_rejects_headless_graphics(self) -> None:
+        for source in (
+            "var camera = Camera.main; camera.Render(); Assert.That(camera, Is.Not.Null);",
+            "var texture = new RenderTexture(640, 360, 24); Assert.That(texture, Is.Not.Null);",
+            "image.ReadPixels(new Rect(0, 0, 640, 360), 0, 0); Assert.That(true);",
+        ):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, "unavailable in -nographics"):
+                    _validate_test_method_source(source, "DFC001_01")
 
     def test_test_body_cannot_leave_global_time_paused(self) -> None:
         with self.assertRaisesRegex(ValueError, "restore Time.timeScale"):

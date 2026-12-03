@@ -55,10 +55,11 @@ def _schema(count: int, expected_ids: list[str]) -> dict[str, Any]:
                             "items": {
                                 "type": "object",
                                 "additionalProperties": False,
-                                "required": ["path", "quote"],
+                                "required": ["path", "line_start", "line_end"],
                                 "properties": {
                                     "path": {"type": "string"},
-                                    "quote": {"type": "string"},
+                                    "line_start": {"type": "integer"},
+                                    "line_end": {"type": "integer"},
                                 },
                             },
                         },
@@ -85,16 +86,33 @@ def _verified_sources(project_root: Path, evidence: Any) -> list[dict[str, str]]
             or relative.is_absolute()
             or ".." in relative.parts
             or relative.suffix.lower() not in {".cs", ".unity", ".prefab"}
-            or len(quote) < 12
         ):
             return []
         source = (project_root / relative).resolve()
         if not source.is_relative_to(project_root.resolve()) or not source.is_file():
             return []
         actual = source.read_text(encoding="utf-8", errors="replace")
-        if re.sub(r"\s+", " ", quote) not in re.sub(r"\s+", " ", actual):
-            return []
-        verified.append({"path": raw_path, "quote": quote})
+        line_start = citation.get("line_start")
+        line_end = citation.get("line_end", line_start)
+        if type(line_start) is int and type(line_end) is int:
+            lines = actual.splitlines()
+            if not 1 <= line_start <= line_end <= min(len(lines), line_start + 11):
+                return []
+            excerpt = "\n".join(lines[line_start - 1 : line_end]).strip()
+            if len(excerpt) < 12:
+                return []
+            verified.append(
+                {
+                    "path": raw_path,
+                    "quote": excerpt,
+                    "line_start": line_start,
+                    "line_end": line_end,
+                }
+            )
+        else:
+            if len(quote) < 12 or re.sub(r"\s+", " ", quote) not in re.sub(r"\s+", " ", actual):
+                return []
+            verified.append({"path": raw_path, "quote": quote})
     return verified
 
 
@@ -171,6 +189,7 @@ def audit_feature_evidence(
     audit_root: Path,
     criteria: list[dict[str, Any]],
     features: list[dict[str, Any]],
+    asset_binding_report: dict[str, Any] | None = None,
     runner: Any | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Read-only agent audit; only cited Unity source can satisfy a missing criterion."""
@@ -217,17 +236,26 @@ def audit_feature_evidence(
                 "Mark satisfied only when every behavior in that criterion is implemented and wired "
                 "to the active game. A design JSON, class name, declaration, or generic smoke pass "
                 "is insufficient. Cite one to three Unity C# or scene/prefab files, each with a "
-                "verbatim 12+ character code excerpt. Use paths relative to the Unity project. "
+                "1-based line_start and line_end (at most 12 lines); the verifier will read "
+                "the exact excerpt from disk. Prefer line numbers over copying code. "
+                "Use paths relative to the Unity project. "
                 "Mark missing, partial, or uncertain behavior as satisfied=false with a clear reason. "
                 "Return exactly one result for every criterion_id, in this order: "
                 + ", ".join(item["criterion"]["criterion_id"] for item in remaining_batch)
                 + ".\n\n"
                 + json.dumps(remaining_batch, ensure_ascii=False, indent=2)
             )
+            if asset_binding_report is not None:
+                prompt += (
+                    "\nDeterministic Unity asset-binding report (this proves registration and "
+                    "scene binding, not visible rendering or event-specific playback):\n"
+                    + json.dumps(asset_binding_report, ensure_ascii=False)
+                )
             if attempt > 1:
                 prompt += (
-                    "\nThe preceding response had invalid IDs or unverifiable source quotes. "
-                    "Open each cited file and copy an exact excerpt; return only the listed IDs."
+                    "\nThe preceding response had invalid IDs or unverifiable source citations. "
+                    "Open each cited file, check its actual 1-based line numbers, and cite "
+                    "line_start and line_end; return only the listed IDs."
                 )
             try:
                 result: CodexCliResult = client.run(

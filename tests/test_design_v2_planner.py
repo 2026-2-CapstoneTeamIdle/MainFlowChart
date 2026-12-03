@@ -202,7 +202,7 @@ class StagedDesignV2PlannerTest(unittest.TestCase):
         self.assertEqual(planner.customization_reports[0]["attempts"], 2)
         self.assertFalse(planner.customization_reports[0]["used_fallback"])
 
-    def test_repeated_baseline_copy_uses_safe_fallback(self) -> None:
+    def test_repeated_baseline_copy_is_not_a_structural_failure(self) -> None:
         payloads = [
             copy.deepcopy(self.baseline["game_design"]),
             copy.deepcopy(self.baseline["game_design"]),
@@ -215,8 +215,8 @@ class StagedDesignV2PlannerTest(unittest.TestCase):
             result = planner.generate(self.spec, self.intent)
 
         self.assertEqual(result["game_design"], self.baseline["game_design"])
-        self.assertEqual(planner.fallback_stages, ["game_design"])
-        self.assertTrue(planner.customization_reports[0]["used_fallback"])
+        self.assertEqual(planner.fallback_stages, [])
+        self.assertFalse(planner.customization_reports[0]["used_fallback"])
 
     def test_invalid_level_stage_falls_back_without_discarding_other_stages(self) -> None:
         payloads = [self.customized_stage(stage) for stage in STAGE_ORDER]

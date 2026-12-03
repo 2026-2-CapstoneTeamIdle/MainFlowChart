@@ -164,7 +164,19 @@ namespace TeamIdle.GameTemplate.Editor
                     registryAssets.Add((entry.asset_id, sprite));
                     if (BindSprite(entry, sprite, generatedRoot, report.warnings))
                     {
-                        report.scene_bound_asset_ids.Add(entry.asset_id);
+                        var sceneBound =
+                            entry.asset_id != StageBackgroundAssetId
+                            || HasActiveStageBackgroundBinding(entry, sprite, generatedRoot);
+                        if (sceneBound)
+                        {
+                            report.scene_bound_asset_ids.Add(entry.asset_id);
+                        }
+                        else
+                        {
+                            report.warnings.Add(
+                                "Generated stage background is not assigned to an active Background renderer."
+                            );
+                        }
                         if (
                             !string.IsNullOrEmpty(entry.animation_metadata_path)
                             && AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>(
@@ -704,11 +716,12 @@ namespace TeamIdle.GameTemplate.Editor
                 registeredForRuntime = true;
             }
             var bound = false;
-            IEnumerable<SpriteRenderer> renderers = string.IsNullOrEmpty(dynamicPrefix)
-                ? generatedRoot.GetComponentsInChildren<SpriteRenderer>(true)
-                : generatedRoot
-                    .gameObject.scene.GetRootGameObjects()
-                    .SelectMany(root => root.GetComponentsInChildren<SpriteRenderer>(true));
+            IEnumerable<SpriteRenderer> renderers =
+                string.IsNullOrEmpty(dynamicPrefix) && entry.asset_id != StageBackgroundAssetId
+                    ? generatedRoot.GetComponentsInChildren<SpriteRenderer>(true)
+                    : generatedRoot
+                        .gameObject.scene.GetRootGameObjects()
+                        .SelectMany(root => root.GetComponentsInChildren<SpriteRenderer>(true));
             foreach (var renderer in renderers)
             {
                 if (
@@ -753,6 +766,25 @@ namespace TeamIdle.GameTemplate.Editor
                 }
             }
             return bound || registeredForRuntime;
+        }
+
+        private static bool HasActiveStageBackgroundBinding(
+            BindingEntry entry,
+            Sprite sprite,
+            Transform generatedRoot
+        )
+        {
+            var repeatable = LoadDerivedSprite(entry.scroll_tile_path);
+            var expected = repeatable != null ? repeatable : sprite;
+            return generatedRoot
+                .gameObject.scene.GetRootGameObjects()
+                .SelectMany(root => root.GetComponentsInChildren<SpriteRenderer>(true))
+                .Any(renderer =>
+                    renderer.name == "Background"
+                    && renderer.gameObject.activeInHierarchy
+                    && renderer.enabled
+                    && renderer.sprite == expected
+                );
         }
 
         private static void AttachAnimation(

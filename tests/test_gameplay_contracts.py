@@ -15,11 +15,58 @@ from game_pipeline.gameplay_contracts import (
     requested_collectible_count,
     requested_play_minutes,
     trim_compact_platformer_spec,
+    validate_implementation_contracts,
     requested_zone_count,
 )
 
 
 class GameplayContractsTest(unittest.TestCase):
+    def test_implementation_preflight_catches_missing_asset_before_codex(self) -> None:
+        spec = normalize_game_spec("플랫포머")
+        design = build_design_v2(spec, "발판을 건너 출구로 이동한다.")
+        pacing = build_pacing_contract(spec, design, "발판을 건너 출구로 이동한다.")
+        ui = build_ui_contract(spec, design)
+        image_ids = set(design["presentation_plan"]["required_image_asset_ids"])
+        sound_ids = set(design["presentation_plan"]["required_sound_asset_ids"])
+        validate_implementation_contracts(design, pacing, ui, image_ids, sound_ids)
+        if image_ids:
+            with self.assertRaisesRegex(ValueError, "missing image requests"):
+                validate_implementation_contracts(
+                    design, pacing, ui, image_ids - {next(iter(image_ids))}, sound_ids
+                )
+
+    def test_unspecified_duration_has_no_default_floor(self) -> None:
+        condition = "화분 세 개를 돌보며 하루에 한 행동씩 골라 5일 안에 식물을 키운다."
+        spec = normalize_game_spec("육성 시뮬레이션")
+        design = build_design_v2(spec, condition)
+        validate_design_v2(design)
+        contract = build_pacing_contract(spec, design, condition)
+
+        self.assertEqual(requested_play_minutes(condition), 0)
+        self.assertEqual(design["game_design"]["target_play_minutes"], 0)
+        self.assertEqual(contract["target_duration_seconds"], 0)
+        self.assertEqual(contract["minimum_normal_play_seconds"], 0)
+
+    def test_unspecified_duration_has_no_default_floor_across_genres(self) -> None:
+        for genre, condition in (
+            ("플랫포머", "발판을 건너 출구에 도달한다."),
+            ("타워 디펜스", "타워를 배치해 적을 막는다."),
+            ("뱀서류", "몬스터를 피하며 생존한다."),
+        ):
+            with self.subTest(genre=genre):
+                spec = normalize_game_spec(genre)
+                design = build_design_v2(spec, condition)
+                validate_design_v2(design)
+                contract = build_pacing_contract(spec, design, condition)
+                self.assertEqual(design["game_design"]["target_play_minutes"], 0)
+                self.assertEqual(contract["minimum_normal_play_seconds"], 0)
+
+    def test_empty_intent_does_not_invent_a_playtime_target(self) -> None:
+        spec = normalize_game_spec("육성 시뮬레이션")
+        design = build_design_v2(spec, "")
+        validate_design_v2(design)
+        self.assertEqual(design["game_design"]["target_play_minutes"], 0)
+
     def test_compact_stage_allows_explicit_gem_without_excluded_content(self) -> None:
         condition = (
             "좌우 방향키로 이동하고 Space로 점프하는 간단한 2D 플랫포머를 만든다. "
@@ -163,6 +210,27 @@ class GameplayContractsTest(unittest.TestCase):
             {item["screen_id"] for item in design["presentation_plan"]["screen_requirements"]},
         )
         self.assertTrue(all(item["visible_data"] for item in contract["hud_regions"]))
+
+    def test_simple_platformer_does_not_require_unrequested_ui(self) -> None:
+        spec = normalize_game_spec("플랫포머")
+        design = build_design_v2(
+            spec,
+            "시계탑 발판을 올라가 태엽 3개를 모은 뒤 출구에 도달한다. 작은 HUD를 표시한다.",
+        )
+        contract = build_ui_contract(spec, design)
+        screen_ids = {screen["screen_id"] for screen in contract["state_screens"]}
+        values = [value for region in contract["hud_regions"] for value in region["visible_data"]]
+        self.assertNotIn("pause", screen_ids)
+        self.assertNotIn("score", values)
+        self.assertNotIn("current ability state", values)
+        validate_design_v2(design)
+
+        expanded = copy.deepcopy(design["presentation_plan"])
+        expanded["hud_layout"][0]["visible_data"].append("score")
+        with self.assertRaisesRegex(ValueError, "unrequested HUD data"):
+            StagedDesignV2Planner._validate_stage_response(
+                "presentation_plan", expanded, design["presentation_plan"], design, design
+            )
 
     def test_survivor_kill_count_is_required_in_live_hud(self) -> None:
         spec = normalize_game_spec("뱀서류")

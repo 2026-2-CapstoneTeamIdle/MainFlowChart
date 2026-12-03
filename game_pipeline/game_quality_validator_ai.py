@@ -140,6 +140,9 @@ of truth for preserved user requirements, selected modules, exact project classe
 events. Use it to choose the Unity files that need closer inspection; never replace exact identifiers
 with a natural-language summary. A passed report requires all hard validators to pass and no error
 finding. Missing runtime evidence is unverifiable, never automatically satisfied.
+`DYNAMIC_CHECKLIST_ADVISORY` findings come from AI-generated tests and are not hard validator
+failures. Inspect game source or independent runtime evidence before treating one as a defect;
+do not reject a game solely because an uncorroborated generated test failed.
 Read game/design/pacing_contract.json and game/design/ui_contract.json when present. Check that
 the implemented route, wave progression, or decisions support the requested normal human-play
 duration. A short accelerated test is only evidence that transitions work; a countdown by itself

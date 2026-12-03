@@ -231,7 +231,11 @@ def final_validation_node(
             )
             outcome = validator.validate(root, draft, payloads["parsed_request"])
             final_repair_applied = False
-            if outcome.status == "failed":
+            asset_validations_passed = all(
+                payloads[f"{target}_validation_result"]["status"] == "passed"
+                for target in ("image", "sound")
+            )
+            if outcome.status == "failed" and asset_validations_passed:
                 log("에셋 적용 후 Unity 검증 실패를 CLI Agent Harness에 전달해 다시 수정합니다.")
                 try:
                     repair_result = repair_with_configured_agent_harness(
@@ -278,6 +282,11 @@ def final_validation_node(
                             "message": f"{type(repair_error).__name__}: {repair_error}",
                         }
                     )
+            elif outcome.status == "failed":
+                log(
+                    "게임 검증 실패로 에셋 생성이 생략되어 최종 단계의 Unity 수리를 건너뜁니다. "
+                    "게임 검증 단계에서 수정한 뒤 에셋 생성을 다시 진행해야 합니다."
+                )
             reconciled_game_validation = outcome.status == "passed" and (
                 _reconcile_upstream_game_validation(
                     checks,
@@ -434,6 +443,33 @@ def final_validation_node(
                     matching = [c for c in checks if c["criterion_id"] == criterion["criterion_id"]]
                 satisfied = bool(matching) and all(c["passed"] for c in matching)
                 waiver_reason = None
+                feature = next(
+                    (
+                        item
+                        for item in logic["features"]
+                        if criterion["criterion_id"] == "logic-" + item["feature_id"]
+                    ),
+                    None,
+                )
+                inferred_image_binding = bool(
+                    feature
+                    and feature.get("origin") == "requirement_dependency"
+                    and feature.get("dependency_role") == "runtime_binding"
+                    and feature.get("implementation_kind") == "scene_binding"
+                    and not feature.get("target_mechanics")
+                    and draft.get("required_image_asset_ids")
+                )
+                if criterion.get("verification_kind") == "asset_binding" or inferred_image_binding:
+                    asset_ids = set(
+                        draft["required_image_asset_ids"]
+                        if inferred_image_binding
+                        else criterion.get("asset_ids", [])
+                    )
+                    satisfied = bool(asset_ids) and asset_ids <= (bound & imported & registered)
+                    satisfied = satisfied and not (
+                        asset_ids & set(report.get("missing_required_asset_ids", []))
+                    )
+                    waiver_reason = None
                 if (criterion["target"] == "image" and suppressed_placeholder_images) or (
                     criterion["target"] == "sound"
                     and fallback_sound_assets
@@ -501,7 +537,15 @@ def final_validation_node(
                         + (
                             f" (skipped: {waiver_reason})"
                             if waiver_reason
-                            else " (explicit evidence required)"
+                            else (
+                                " (verified: post-asset Unity binding report)"
+                                if satisfied
+                                and (
+                                    criterion.get("verification_kind") == "asset_binding"
+                                    or inferred_image_binding
+                                )
+                                else " (explicit evidence required)"
+                            )
                         )
                     ),
                     required=criterion["required"] and criterion["criterion_id"] != "sound-mood",
@@ -515,12 +559,20 @@ def final_validation_node(
                     )
                 ):
                     unresolved_feature_criteria.append(criterion)
+                if inferred_image_binding and satisfied and visual["status"] != "passed":
+                    check(
+                        f"{criterion['criterion_id']}.visual_review",
+                        False,
+                        "Asset connections passed; rendered appearance was not independently verified",
+                        required=False,
+                    )
             builder = os.environ.get("MAINFLOW_GAME_BUILDER", "").strip().lower()
             if (
                 unresolved_feature_criteria
                 and builder in {"codex_cli", "claude_code"}
                 and outcome.status == "passed"
                 and runtime_plan_passed
+                and asset_validations_passed
             ):
                 log(
                     "실행 검증에서 직접 증명되지 않은 Feature "
@@ -536,6 +588,7 @@ def final_validation_node(
                         / (artifact_variant or "final_validation"),
                         criteria=unresolved_feature_criteria,
                         features=logic["features"],
+                        asset_binding_report=report,
                     )
                     evidence.append(
                         manager.write_json(
@@ -572,6 +625,9 @@ def final_validation_node(
                             )
                             if verification_status in {"evidence_invalid", "audit_unavailable"}:
                                 audit_inconclusive_ids.add(item["criterion_id"])
+                                for issue in issues:
+                                    if issue.get("target_id") == item["criterion_id"]:
+                                        issue["code"] = "FINAL_EVIDENCE_INCONCLUSIVE"
                             elif verification_status == "unsatisfied":
                                 audit_repair_candidates.append(
                                     {

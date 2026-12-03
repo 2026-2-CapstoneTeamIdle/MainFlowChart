@@ -570,6 +570,8 @@ class ValidationCriterion(TypedDict):
     target: ValidationTarget
     description: str
     required: bool
+    verification_kind: NotRequired[Literal["asset_binding"]]
+    asset_ids: NotRequired[list[str]]
 
 
 class ValidationCheckResult(TypedDict):
@@ -654,6 +656,7 @@ class GameLogicDraft(TypedDict):
 class GameValidationResult(TypedDict):
     contract_version: ContractVersion
     status: ValidationStatus
+    asset_generation_ready: NotRequired[bool]
     checks: list[ValidationCheckResult]
     issues: list[ValidationIssue]
 
@@ -936,6 +939,7 @@ class GenerateImageAgentInput(TypedDict):
     logic_analysis: ArtifactReference
     image_asset_request: ArtifactReference
     game_logic_draft: NotRequired[ArtifactReference]
+    game_validation_result: NotRequired[ArtifactReference]
 
 
 class GenerateImageAgentOutput(TypedDict):
@@ -962,6 +966,7 @@ class GenerateSoundAgentInput(TypedDict):
     logic_analysis: ArtifactReference
     sound_asset_request: ArtifactReference
     game_logic_draft: NotRequired[ArtifactReference]
+    game_validation_result: NotRequired[ArtifactReference]
 
 
 class GenerateSoundAgentOutput(TypedDict):

@@ -18,6 +18,7 @@ from game_pipeline.gemini_feature_generator import (
     resolve_feature_provider_from_environment,
 )
 from game_pipeline.codex_cli.structured_json_client import CodexStructuredJsonClient
+from game_pipeline.feature_language import repair_generated_feature_language, text_fingerprint
 from mainflow.contracts import FeatureRequirement, GameGenre, Viewpoint
 
 DEFAULT_CONDITION_FEATURE_MODEL = "gemma4-12b-it-qat-q4-0"
@@ -146,6 +147,20 @@ class ConditionFeatureAnalyzer:
                         request_feature_limit,
                     ),
                     schema,
+                )
+                response = repair_generated_feature_language(
+                    self.client,
+                    response,
+                    schema,
+                    fields=frozenset(
+                        {
+                            "project_name",
+                            "name",
+                            "description",
+                            "acceptance_criteria",
+                            "acceptance_items",
+                        }
+                    ),
                 )
             except (RuntimeError, TypeError, ValueError) as error:
                 failed_segments.append(
@@ -293,6 +308,9 @@ class ConditionFeatureAnalyzer:
             "You are the requirements parser for a Unity game generator. Analyze only "
             "the current segment for features, and also propose a short memorable Korean game "
             "title (2–20 characters) in project_name using the ENTIRE full_condition. "
+            "Write every user-facing feature name, description, acceptance_criteria, "
+            "and acceptance_items in natural Korean. Keep English only for technical terms "
+            "and exact identifiers; never switch to any other language. "
             "Return the title alongside features; do not add naming as a gameplay feature. Analyze only "
             "condition_segment while using full_condition for context. Decompose EVERY "
             "explicitly requested behavior, object, interaction, rule, success condition, and "
@@ -473,7 +491,7 @@ def _acceptance_items(item: Mapping[str, object], validated: Mapping[str, str]) 
 
 
 def _normalize(value: str) -> str:
-    return re.sub(r"[^0-9a-zA-Z가-힣]+", "", value).casefold()
+    return text_fingerprint(value)
 
 
 def _fingerprint(name: str, description: str) -> str:

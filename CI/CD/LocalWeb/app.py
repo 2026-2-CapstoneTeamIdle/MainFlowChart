@@ -22,6 +22,18 @@ from service import (
 
 LOCAL_WEB_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = LOCAL_WEB_ROOT / "static"
+
+
+class LocalWebStaticFiles(StaticFiles):
+    """Always refresh the UI scripts when a local Docker image is rebuilt."""
+
+    async def get_response(self, path: str, scope: dict) -> Response:
+        response = await super().get_response(path, scope)
+        if path.endswith((".js", ".css", ".html")):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+
 settings_store = LocalWebSettingsStore()
 job_manager = WorkflowJobManager(settings_store)
 codex_auth_manager = CodexAuthManager()
@@ -31,7 +43,7 @@ app = FastAPI(
     description="Local-only web shell for the MainFlowChart workflow.",
     version="1.5.0",
 )
-app.mount("/static", StaticFiles(directory=STATIC_ROOT), name="static")
+app.mount("/static", LocalWebStaticFiles(directory=STATIC_ROOT), name="static")
 
 
 @app.get("/", include_in_schema=False)
@@ -166,11 +178,22 @@ def read_job(job_id: str, detail_features: str | None = None) -> dict[str, objec
 @app.post("/api/jobs/{job_id}/messages", status_code=202)
 def revise_project(job_id: str, request: ProjectRevisionRequest) -> dict[str, object]:
     try:
-        return job_manager.revise(job_id, request.message).snapshot()
+        return job_manager.revise(job_id, request.message, request.image).snapshot()
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.get("/api/jobs/{job_id}/attachments/{attachment_id}")
+def project_revision_image(job_id: str, attachment_id: str) -> FileResponse:
+    try:
+        path, media_type = job_manager.revision_image(job_id, attachment_id)
+        return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
 
 
 @app.get("/api/jobs/{job_id}/project-files")

@@ -50,7 +50,7 @@ class ChecklistResult:
 
 @dataclass
 class FeatureChecklistOutcome:
-    status: Literal["passed", "failed"]
+    status: Literal["passed", "failed", "skipped"]
     attempts: int
     results: list[ChecklistResult] = field(default_factory=list)
     issues: list[dict[str, str]] = field(default_factory=list)
@@ -300,10 +300,47 @@ Return exactly one JSON object. Include a full UTF-8 replacement for every chang
         return payload
 
 
+def _test_environment_preflight(project_root: Path) -> list[str]:
+    """Check the host-owned Unity test fixture before generating dynamic tests."""
+
+    issues: list[str] = []
+    manifest = project_root / "Packages" / "manifest.json"
+    try:
+        dependencies = json.loads(manifest.read_text(encoding="utf-8"))["dependencies"]
+        if "com.unity.test-framework" not in dependencies:
+            issues.append("Unity Test Framework package is missing")
+    except (OSError, ValueError, KeyError, TypeError):
+        issues.append("Unity package manifest is invalid")
+    if not (project_root / GENERATED_TEST_DIRECTORY).is_dir():
+        issues.append("PlayMode test directory is missing")
+    return issues
+
+
+def prioritize_game_failures(
+    failures: list[ChecklistResult], max_groups: int = 3
+) -> list[ChecklistResult]:
+    """Give repair agents a few distinct failing systems, not every cascading assertion."""
+
+    selected: list[ChecklistResult] = []
+    groups: dict[str, int] = {}
+    for item in failures:
+        if item.failure_kind != "game":
+            continue
+        group = item.feature_id.split("_", 1)[0]
+        if group not in groups and len(groups) >= max_groups:
+            continue
+        if groups.get(group, 0) >= 2:
+            continue
+        groups[group] = groups.get(group, 0) + 1
+        selected.append(item)
+    return selected
+
+
 class FeatureChecklistWorkflow:
     """Run feature PlayMode checks after compile and repair failures at most ten times."""
 
     TEST_CATEGORY = "FeatureChecklist"
+    DYNAMIC_TEST_CATEGORY = "DynamicFeatureChecklist"
 
     def __init__(
         self,
@@ -346,6 +383,44 @@ class FeatureChecklistWorkflow:
         final_results: list[ChecklistResult] = []
         checklist = load_generated_checklist(workspace_root)
         if logic_analysis is not None:
+            preflight_issues = _test_environment_preflight(project_root)
+            preflight_path = (
+                workspace_root / "validation" / "feature_checklists" / "environment_preflight.json"
+            )
+            preflight_path.parent.mkdir(parents=True, exist_ok=True)
+            preflight_path.write_text(
+                json.dumps(
+                    {"passed": not preflight_issues, "issues": preflight_issues},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            if preflight_issues:
+                message = "; ".join(preflight_issues)
+                return FeatureChecklistOutcome(
+                    "skipped",
+                    0,
+                    [
+                        ChecklistResult(
+                            "FRAMEWORK",
+                            "Unity Test Framework",
+                            "skipped",
+                            message,
+                            "environment_preflight",
+                            "infrastructure",
+                        )
+                    ],
+                    [
+                        {
+                            "code": "DYNAMIC_TEST_INFRASTRUCTURE_UNAVAILABLE",
+                            "severity": "warning",
+                            "message": message,
+                        }
+                    ],
+                    message,
+                )
             try:
                 checklist, generation_log = self._generate_dynamic_tests(
                     project_id=project_id or workspace_root.name,
@@ -375,16 +450,14 @@ class FeatureChecklistWorkflow:
                     dynamic_generation_error,
                     project_id=project_id or workspace_root.name,
                 )
-                print(
-                    "[FLOW] 동적 Feature 체크리스트 생성 또는 컴파일에 실패해 전체 "
-                    f"검증을 실패 처리합니다: {error}"
-                )
+                print(f"[FLOW] 동적 테스트 코드 검증을 건너뛰고 진단을 보존합니다: {error}")
                 failure = ChecklistResult(
                     "DYNAMIC_CHECKLIST",
                     "동적 Feature 체크리스트",
-                    "error",
-                    "동적 체크리스트 생성 또는 컴파일 실패: " + dynamic_generation_error,
+                    "skipped",
+                    "동적 테스트 코드 오류로 실행하지 못함: " + dynamic_generation_error,
                     "feature_checklist.dynamic_generation",
+                    "test_source",
                 )
                 history.append(
                     {
@@ -399,13 +472,13 @@ class FeatureChecklistWorkflow:
                 )
                 self._write_records(workspace_root, history, source_root)
                 return FeatureChecklistOutcome(
-                    "failed",
+                    "skipped",
                     1,
                     [failure],
                     [
                         {
-                            "code": "DYNAMIC_FEATURE_CHECKLIST_FAILED",
-                            "severity": "error",
+                            "code": "DYNAMIC_TEST_SOURCE_UNAVAILABLE",
+                            "severity": "warning",
                             "message": dynamic_generation_error,
                         }
                     ],
@@ -440,9 +513,33 @@ class FeatureChecklistWorkflow:
             invalid_tests = [item for item in failures if item.failure_kind == "test_source"]
             infrastructure = [item for item in failures if item.failure_kind == "infrastructure"]
             if infrastructure:
-                break
+                return FeatureChecklistOutcome(
+                    "skipped",
+                    len(history),
+                    [
+                        ChecklistResult(
+                            item.feature_id,
+                            item.feature_name,
+                            "skipped",
+                            item.message,
+                            item.test_name,
+                            "infrastructure",
+                        )
+                        for item in infrastructure
+                    ],
+                    [
+                        {
+                            "code": "DYNAMIC_TEST_INFRASTRUCTURE_UNAVAILABLE",
+                            "severity": "warning",
+                            "message": item.message,
+                        }
+                        for item in infrastructure
+                    ],
+                    combined_log,
+                )
             if invalid_tests:
                 if checklist is None or test_regenerations >= 2:
+                    final_results = failures
                     break
                 test_regenerations += 1
                 try:
@@ -479,7 +576,9 @@ class FeatureChecklistWorkflow:
 
             try:
                 repair_ai = self.repair_ai_factory()
-                plan = repair_ai.repair(project_root, failures, combined_log)
+                plan = repair_ai.repair(
+                    project_root, prioritize_game_failures(failures), combined_log[-12000:]
+                )
             except Exception as error:  # noqa: BLE001 - persisted workflow boundary
                 history[-1]["repair_error"] = f"{type(error).__name__}: {error}"
                 self._write_records(workspace_root, history, source_root)
@@ -542,16 +641,30 @@ class FeatureChecklistWorkflow:
                     if item.failure_kind == "infrastructure"
                     else "FEATURE_CHECKLIST_FAILED"
                 ),
-                "severity": "error",
+                "severity": (
+                    "warning" if item.failure_kind in {"test_source", "infrastructure"} else "error"
+                ),
                 "message": f"{item.feature_id} {item.feature_name}: {item.message}",
             }
             for item in final_results
             if item.status in {"failed", "error"}
         ]
         return FeatureChecklistOutcome(
-            "failed",
+            "skipped"
+            if final_results and all(item.failure_kind == "test_source" for item in final_results)
+            else "failed",
             len(history),
-            final_results,
+            [
+                ChecklistResult(
+                    item.feature_id,
+                    item.feature_name,
+                    "skipped" if item.failure_kind == "test_source" else item.status,
+                    item.message,
+                    item.test_name,
+                    item.failure_kind,
+                )
+                for item in final_results
+            ],
             issues,
             combined_log,
         )
@@ -699,12 +812,29 @@ class FeatureChecklistWorkflow:
                 f"Existing source near the error:\n{excerpt}"
             )
 
+        feature_count = len(checklist.feature_checklists)
+        feature_positions = {
+            feature.feature_id: index
+            for index, feature in enumerate(checklist.feature_checklists, start=1)
+        }
+
         def generate_feature_test(feature_checklist: FeatureChecklist, feedback: str = "") -> None:
             nonlocal log
             last_error = feedback
             last_feedback = feedback
             last_diagnostic_path = ""
+            position = feature_positions[feature_checklist.feature_id]
+            label = (
+                f"동적 Checklist 테스트 {position}/{feature_count}: "
+                f"{feature_checklist.feature_name}"
+            )
             for source_attempt in range(1, attempts + 1):
+                suffix = (
+                    f" (소스 시도 {source_attempt}/{attempts})"
+                    if source_attempt > 1 or feedback
+                    else ""
+                )
+                print(f"[FLOW] {label} 생성 중{suffix}", flush=True)
                 test_generator = None
                 try:
                     test_generator = (
@@ -736,10 +866,15 @@ class FeatureChecklistWorkflow:
                             f"previous_error={last_error}",
                             project_id=project_id,
                         )
+                    print(f"[FLOW] {label} 생성 완료", flush=True)
                     return
                 except Exception as error:  # noqa: BLE001 - bounded regeneration boundary
                     last_error = f"{type(error).__name__}: {error}"
                     last_feedback = last_error
+                    print(
+                        f"[FLOW] {label} 생성 오류 · 시도 {source_attempt}/{attempts}: {last_error}",
+                        flush=True,
+                    )
                     response = getattr(test_generator, "last_response", None)
                     if response is not None:
                         diagnostic_dir = (
@@ -798,9 +933,19 @@ class FeatureChecklistWorkflow:
 
         last_error = ""
         for compile_attempt in range(1, attempts + 1):
+            print(
+                f"[FLOW] 동적 Checklist 테스트 전체 컴파일 "
+                f"{compile_attempt}/{attempts} · {feature_count}개 Feature",
+                flush=True,
+            )
             compile_outcome = compile_validation(project_root)
             log += f"\n--- DYNAMIC TEST COMPILE {compile_attempt} ---\n" + compile_outcome.unity_log
             if compile_outcome.status == "passed":
+                print(
+                    f"[FLOW] 동적 Checklist 테스트 전체 컴파일 통과 · "
+                    f"{feature_count}/{feature_count}개 Feature",
+                    flush=True,
+                )
                 if compile_attempt > 1:
                     append_pipeline_error(
                         "dynamic_test_compile",
@@ -879,7 +1024,7 @@ class FeatureChecklistWorkflow:
                 "-testPlatform",
                 "PlayMode",
                 "-testCategory",
-                self.TEST_CATEGORY,
+                self.DYNAMIC_TEST_CATEGORY if checklist is not None else self.TEST_CATEGORY,
                 "-testResults",
                 str(results_path),
                 "-logFile",

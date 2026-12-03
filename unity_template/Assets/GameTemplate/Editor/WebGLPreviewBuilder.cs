@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -14,6 +15,10 @@ namespace TeamIdle.GameTemplate.Editor
     {
         private const string OutputArgument = "-webGLPreviewOutput";
         private const string GeneratedScenePath = "Assets/Scenes/Bootstrap.unity";
+        private const string GenerationRequestPath =
+            "Assets/GameTemplate/Generated/GenerationRequest.json";
+        private const string AssetManifestPath =
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json";
         private const string PreviewTemplate = "PROJECT:TeamIdlePreview";
         private const string PreviewShaderResourceFolder =
             "Assets/GameTemplate/Generated/WebGLPreview/Resources/PreviewShaders";
@@ -106,20 +111,26 @@ namespace TeamIdle.GameTemplate.Editor
                 .FirstOrDefault(type => type != null);
             if (templateBuilder != null)
             {
-                if (File.Exists(GeneratedScenePath))
+                if (File.Exists(GeneratedScenePath) && !SceneNeedsRebuild())
                 {
                     SelectScene(GeneratedScenePath);
                     Debug.Log("WEBGL_PREVIEW_CACHE:scene_and_Library_Bee_reused");
                     return;
                 }
-                var build = templateBuilder.GetMethod("BuildForBatch");
+                var build =
+                    templateBuilder.GetMethod("BuildForPreview")
+                    ?? templateBuilder.GetMethod(
+                        "BuildTemplate",
+                        BindingFlags.NonPublic | BindingFlags.Static
+                    )
+                    ?? templateBuilder.GetMethod("BuildForBatch");
                 if (build != null)
                 {
                     build.Invoke(null, null);
                     if (File.Exists(GeneratedScenePath))
                     {
                         SelectScene(GeneratedScenePath);
-                        Debug.Log("WEBGL_PREVIEW_CACHE:bootstrap_rebuilt");
+                        Debug.Log("WEBGL_PREVIEW_CACHE:bootstrap_rebuilt_with_current_assets");
                         return;
                     }
                 }
@@ -155,6 +166,18 @@ namespace TeamIdle.GameTemplate.Editor
             }
             SelectScene(firstScene);
             Debug.Log("WEBGL_PREVIEW_CACHE:using_first_scene");
+        }
+
+        private static bool SceneNeedsRebuild()
+        {
+            if (File.Exists(GenerationRequestPath))
+            {
+                return true;
+            }
+
+            return File.Exists(AssetManifestPath)
+                && File.GetLastWriteTimeUtc(AssetManifestPath)
+                    >= File.GetLastWriteTimeUtc(GeneratedScenePath);
         }
 
         private static void SelectScene(string path)

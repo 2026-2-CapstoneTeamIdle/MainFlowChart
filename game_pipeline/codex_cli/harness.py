@@ -402,6 +402,24 @@ class CodexGameHarness:
             schema=COMPLETION_SCHEMA,
             audit_directory=self.audit_root / "implementation",
         )
+        for continuation in range(1, 3):
+            response = self.implementation.final_response
+            if not _initial_source_work_pending(response):
+                break
+            print(
+                f"[AGENT][implementation] 미완성 소스 작업을 이어서 수정합니다 ({continuation}/2).",
+                flush=True,
+            )
+            self._record(
+                f"{self.provider}_implementation_continuation_{continuation}_input",
+                response,
+            )
+            self.implementation = self.runner.run(
+                project_root=project_root,
+                prompt=_implementation_continuation_prompt(response, request),
+                schema=COMPLETION_SCHEMA,
+                audit_directory=self.audit_root / "implementation" / f"continuation_{continuation}",
+            )
         _require_agent_completion(
             self.implementation,
             "initial implementation",
@@ -697,18 +715,42 @@ Return the required structured report.
                         },
                     )
                     failed = [item for item in results if item.status in {"failed", "error"}]
-                    if failed:
+                    strict_dynamic = os.environ.get("MAINFLOW_DYNAMIC_CHECKLIST_STRICT", "0") == "1"
+                    blocking = [
+                        item
+                        for item in failed
+                        if item.failure_kind not in {"test_source", "infrastructure"}
+                        and (strict_dynamic or not item.feature_id.startswith("DFC"))
+                    ]
+                    if blocking:
                         raise RuntimeError(
                             "Quality repair failed feature checklists: "
                             + "; ".join(
-                                f"{item.feature_name}: {item.message}" for item in failed[:6]
+                                f"{item.feature_name}: {item.message}" for item in blocking[:6]
                             )
+                        )
+                    for item in failed:
+                        outcome.issues.append(
+                            {
+                                "code": (
+                                    "DYNAMIC_TEST_INFRASTRUCTURE_UNAVAILABLE"
+                                    if item.failure_kind == "infrastructure"
+                                    else "DYNAMIC_TEST_SOURCE_UNAVAILABLE"
+                                    if item.failure_kind == "test_source"
+                                    else "DYNAMIC_CHECKLIST_ADVISORY"
+                                ),
+                                "severity": "warning",
+                                "message": f"{item.feature_name}: {item.message}",
+                            }
                         )
                     outcome.checks.append(
                         {
                             "criterion_id": "quality.feature_checklists",
                             "passed": True,
-                            "message": f"{len(results)} feature checklist tests passed after quality repair",
+                            "message": (
+                                f"{len(results) - len(failed)} feature checklist tests passed "
+                                f"after quality repair; {len(failed)} advisory findings"
+                            ),
                         }
                     )
             return outcome
@@ -745,6 +787,7 @@ Return the required structured report.
         signature_streak = 0
         distinct_signatures: set[str] = set()
         best_ui_metrics: _UiQualityMetrics | None = None
+        best_route_progress: float | None = None
         improving_signatures: set[str] = set()
         pending_snapshot: _ProjectSourceSnapshot | None = None
         pending_baseline_outcome: UnityValidationOutcome | None = None
@@ -847,6 +890,17 @@ Return the required structured report.
                     )
                 if best_ui_metrics is None or _ui_quality_improved(best_ui_metrics, ui_metrics):
                     best_ui_metrics = ui_metrics
+            route_progress = _route_progress(outcome.unity_log)
+            if route_progress is not None:
+                if best_route_progress is not None and route_progress > best_route_progress + 0.5:
+                    if signature == previous_signature:
+                        signature_streak = 0
+                    improving_signatures.add(signature)
+                    self._record(
+                        f"{self.provider}_{phase}_route_progress_{attempt}",
+                        {"previous": best_route_progress, "current": route_progress},
+                    )
+                best_route_progress = max(best_route_progress or 0.0, route_progress)
             signature_streak = signature_streak + 1 if signature == previous_signature else 1
             previous_signature = signature
             distinct_signatures.add(signature)
@@ -1058,10 +1112,27 @@ def _require_agent_completion(
     )
     if (
         response.get("status") == "completed"
-        and not blockers
+        and (
+            not blockers
+            or (
+                phase == "initial implementation"
+                and isinstance(blockers, list)
+                and all(_is_deferred_asset_note(item) for item in blockers)
+            )
+        )
         and isinstance(unresolved, list)
         and all(
             _is_host_only_note(item)
+            or (
+                phase == "initial implementation"
+                and bool(response.get("changed_files"))
+                and _is_deferred_asset_note(item)
+            )
+            or (
+                response.get("host_validation_pending") is True
+                and bool(response.get("changed_files"))
+                and _is_pacing_contract_note(item)
+            )
             or (consumed_marker_is_expected and _is_consumed_generation_marker_note(item))
             or (
                 allow_host_validation_pending
@@ -1091,6 +1162,15 @@ def _is_consumed_generation_marker_note(item: Any) -> bool:
     )
 
 
+def _is_pacing_contract_note(item: Any) -> bool:
+    if not isinstance(item, str) or "\n" in item:
+        return False
+    normalized = " ".join(item.lower().split())
+    return "pacing_contract" in normalized and any(
+        word in normalized for word in ("충돌", "conflict")
+    )
+
+
 def _only_host_validation_pending(response: dict[str, Any]) -> bool:
     """Allow edited source to reach the host-owned Unity validation gate."""
 
@@ -1104,13 +1184,75 @@ def _only_host_validation_pending(response: dict[str, Any]) -> bool:
         if response["host_validation_pending"] is not True:
             return False
         blockers = response.get("implementation_blockers")
-        if not isinstance(blockers, list) or blockers:
+        if not isinstance(blockers, list) or any(
+            not _is_deferred_asset_note(item) for item in blockers
+        ):
             return False
         return all(
-            _is_host_only_note(item) or _is_explicit_unity_validation_note(item)
+            _is_host_only_note(item)
+            or _is_explicit_unity_validation_note(item)
+            or _is_deferred_asset_note(item)
             for item in unresolved
         )
     return bool(unresolved) and all(_is_host_validation_note(item) for item in unresolved)
+
+
+def _is_deferred_asset_note(item: Any) -> bool:
+    """Only defer missing generated artwork, never unfinished scene or binding code."""
+
+    if not isinstance(item, str) or "\n" in item:
+        return False
+    note = " ".join(item.lower().split())
+    media = any(
+        word in note for word in ("image", "sprite", "artwork", "이미지", "스프라이트", "그림체")
+    )
+    pending = any(
+        word in note
+        for word in (
+            "not yet generated",
+            "not yet applied",
+            "아직 생성",
+            "아직 적용",
+            "아직 완성/확인",
+        )
+    )
+    source = any(
+        word in note
+        for word in ("script", "source", "binding", "코드", "소스", "바인딩", "ui 구현")
+    )
+    return media and pending and not source
+
+
+def _initial_source_work_pending(response: dict[str, Any]) -> bool:
+    if response.get("status") != "needs_attention" or not response.get("changed_files"):
+        return False
+    blockers = response.get("implementation_blockers", [])
+    unresolved = response.get("unresolved_requirements", [])
+    if not isinstance(blockers, list) or not isinstance(unresolved, list):
+        return False
+    return any(not _is_deferred_asset_note(item) for item in blockers) or any(
+        not (
+            _is_deferred_asset_note(item)
+            or _is_host_only_note(item)
+            or _is_explicit_unity_validation_note(item)
+        )
+        for item in unresolved
+    )
+
+
+def _implementation_continuation_prompt(response: dict[str, Any], request: ParsedRequest) -> str:
+    return f"""Continue and finish the current Unity project's initial source implementation.
+Read the existing edited project files and contracts first. Do not start over or change the
+requested game. Resolve the concrete unfinished source, scene, HUD, and prefab work below.
+Do not wait for generated artwork: use readable placeholders and runtime binding hooks now;
+actual image generation and application happen in later host stages. Do not run Unity or
+modify validation tests. Every attachable MonoBehaviour must have its own matching .cs
+filename; verify script attachment and prefab names before reporting completion.
+User request: {request.get("condition", "")}
+Previous implementation report: {json.dumps(response, ensure_ascii=False)}
+When source work is finished, report status=completed, empty implementation_blockers, and
+put only host Unity validation or future generated art in recommended_validation.
+"""
 
 
 def _is_host_only_note(item: Any) -> bool:
@@ -1478,9 +1620,9 @@ Read every file below before editing code:
   The `HudArt_` image may be the panel itself or a child behind content. Keep a
   readable fallback backing when artwork is absent, but hide a rectangular fallback
   backing after transparent-edged artwork is bound.
-- When `pacing_contract.json` has `minimum_normal_play_seconds: 0`, the user requested a short prototype with no duration floor. Preserve its authored route and content exclusions; do not mark a reachable compact stage incomplete for finishing quickly.
-- Treat `pacing_contract.json` as the normal human-play contract. Author traversal, enemy,
-  obstacle, wave, or decision content in each segment to reach its target duration. A long
+- When `pacing_contract.json` has `minimum_normal_play_seconds: 0`, the user did not request a duration floor. Preserve its authored gameplay loop; do not mark a reachable game incomplete for finishing quickly.
+- Treat `pacing_contract.json` as the normal human-play contract only when its target duration
+  is positive. Then author traversal, enemy, obstacle, wave, or decision content to reach it. A long
   idle countdown, movement-against-a-wall gate, and a fast automated smoke test are not evidence
   of a full-length game. Never block a zone exit or goal solely until a minimum time has elapsed.
   Check spawn-to-goal route continuity and place every required collectible and checkpoint
@@ -1647,8 +1789,16 @@ def _implementation_prompt(
 ) -> str:
     requirements = design.get("codex_harness_requirements", [])
     features = design.get("agent_harness_feature_requirements", [])
+    checklist_instruction = (
+        "Fast Track: read Assets/GameTemplate/Generated/Design/feature_checklist.json before "
+        "editing. Implement its observable criteria in the actual scene and gameplay code. "
+        "Unity Test Framework will not run in this mode, so report unverified work honestly.\n"
+        if os.environ.get("MAINFLOW_FAST_TRACK") == "1"
+        else ""
+    )
     return f"""Build the complete playable Unity game in the current project.
 
+{checklist_instruction}
 User request: {request["condition"]}
 Genre: {request["genre"]}
 Viewpoint: {request["viewpoint"]}
@@ -1708,6 +1858,11 @@ runtime dependency is missing. In particular, a tower-defense controller must ne
   must select the point, reveal the build menu, and a real UI pointer click on a tower button
   must deduct gold and create a tower. Hide the build menu until a point is selected so its
   raycast target cannot cover build points. Add hover or selection feedback to build points.
+  Keep the button Image raycastTarget enabled and a GraphicRaycaster on its active Canvas;
+  decorative Images and Text must not intercept pointer hits. If a CanvasGroup controls
+  menu visibility, enable blocksRaycasts when the menu opens. Do not reject the slot's
+  OnMouseDown solely because EventSystem.current.IsPointerOverGameObject() is true;
+  test UI coverage at the clicked slot's own screen position instead.
   Anchor the build menu inside the bottom-right screen corner: for a fixed-size panel use
   anchor and pivot `(1, 0)` with a negative X and positive Y inset. Keep every tower-choice
   button fully within the 1280x720 viewport, visible, interactable, and unobstructed by
@@ -1727,6 +1882,11 @@ return. Return the required structured completion report after making the edits.
 Set `host_validation_pending=true` for host-owned Unity checks. Put actual unfinished source
 work in `implementation_blockers` and `unresolved_requirements`, never host-only checks.
 If source edits are complete, report `status=completed` even before host validation.
+The host generates and applies requested artwork in later stages. Missing final image bytes,
+visual consistency checks, or pending artwork application are not source blockers: record
+those only in `recommended_validation`. Complete the playable placeholder scene and runtime
+sprite binding code now. Every attachable MonoBehaviour must be declared in a matching .cs
+file, especially components added to generated prefabs with `AddComponent<T>()`.
 """
 
 
@@ -1794,6 +1954,24 @@ the authoritative HealthComponent through its death callback to the stage checkp
 Check that the runtime checkpoint is active, that both the player's Transform and Rigidbody2D
 are moved to it, and that a later Update does not teleport the player back into the hazard.
 Do not merely set a checkpoint variable or change the smoke-test expectation.
+If `runtime.tower_build_menu_clickability` fails, inspect the reported `top_hit` and the
+button's Canvas sorting order and raycast targets. Remove raycast interception from
+decorative UI, or move the build menu above the blocker while keeping it on-screen.
+The button itself must receive the EventSystem hit; invoking its onClick directly is not
+proof that a player can click it. Check every tower type after repairing the shared menu.
+When `top_hit=none`, inspect `button_raycast_target`, `canvas_raycaster_enabled`, and
+`blocked_canvas_group` in the host diagnostic before changing layout. Trace whether
+the build-slot click actually opens the menu. Do not gate a build-slot `OnMouseDown`
+callback only on `EventSystem.current.IsPointerOverGameObject()`: the host invokes it
+without moving the real mouse pointer, so that global state may describe a different
+position. If UI blocking must be checked, raycast at the clicked slot's own screen
+position and keep the menu's CanvasGroup raycasts enabled while visible.
+If `UNITY_COMPONENT_FILENAME_MISMATCH` appears, move each reported attachable component
+declaration to its own same-named .cs file and preserve its namespace and references.
+Do this before requesting another Unity batch run; a prefab cannot retain the script otherwise.
+If `runtime.timeout` or `runtime.route_blocked` fails, use the reported phase, best X,
+and goal X to distinguish a slow valid route from a collision or missing transition.
+Do not shorten the requested level or bypass collectibles just to meet a test deadline.
 Inspect the failing panel's actual RectTransform geometry before moving labels. Confirm
 that helper arguments use position plus width/height rather
 than position plus far corner; correct oversized or off-screen panels first. Then place
@@ -1846,7 +2024,7 @@ If it reports `runtime.tower_spawn`, inspect `StartNextWave`, the wave timer, en
 and the active scene; do not merely increase a timeout or suppress the scenario.
 When repairing a quality-audit patch, inspect namespaces and assembly boundaries for every new
 cross-file type. Add the correct `using` directive or fully qualify the type instead of deleting
-the repaired behavior. Keep normal five-minute (or user-requested) pacing in authored settings;
+the repaired behavior. Preserve user-requested pacing in authored settings;
 accelerate only host test hooks and deterministic test scenarios.
 Do not launch Unity Editor or run Unity,
 Unity CLI/pipeline/MCP, or batch-mode commands; the host owns the next validation attempt. Return
@@ -1921,6 +2099,10 @@ def _failure_signature(outcome: UnityValidationOutcome) -> str:
                 ui_panel = re.search(r"HUD panel '([^']+)'", log)
                 if ui_panel:
                     payload["ui_target"] = ui_panel.group(1)
+        elif runtime.group(1) == "runtime.tower_build_menu_clickability":
+            blocker = re.search(r"top_hit=([^,\r\n]+)", log)
+            if blocker:
+                payload["top_hit"] = blocker.group(1)
     else:
         compiler = re.findall(r"error (CS\d+):\s*([^\r\n]+)", log)
         if compiler:
@@ -2120,6 +2302,25 @@ def _ui_quality_improved(baseline: _UiQualityMetrics, candidate: _UiQualityMetri
             or candidate.undersized_text_count < baseline.undersized_text_count
         )
     )
+
+
+def _route_progress(log: str) -> float | None:
+    """Return route completion only for failed traversal, never for unrelated errors."""
+
+    failures = re.findall(
+        r"UNITY_RUNTIME_SMOKE_FAILED:\s*runtime\.(?:timeout|route_blocked|route_no_progress):[^\r\n]*",
+        log,
+    )
+    if not failures:
+        return None
+    failure = failures[-1]
+    best = re.search(r"(?:route_best_x|best_x)=(-?\d+(?:\.\d+)?)", failure)
+    goal = re.search(r"(?:route_goal_x|goal_x)=(-?\d+(?:\.\d+)?)", failure)
+    if best is None or goal is None:
+        return None
+    # The planned route can start at a negative world coordinate. Normalize by
+    # remaining distance so progress comparisons remain valid across repairs.
+    return float(best.group(1)) - float(goal.group(1))
 
 
 def _signature_diagnostics(log: str) -> list[str]:

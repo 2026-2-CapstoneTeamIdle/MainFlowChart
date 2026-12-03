@@ -16,10 +16,33 @@ from game_pipeline.feature_checklist_validation import (
     ChecklistResult,
     FeatureChecklistRepairAI,
     FeatureChecklistWorkflow,
+    _test_environment_preflight,
+    prioritize_game_failures,
 )
 
 
 class FeatureChecklistValidationTest(unittest.TestCase):
+    def test_repair_receives_only_first_three_failing_systems(self) -> None:
+        failures = [
+            ChecklistResult(
+                f"DFC{group:03d}_{case:02d}",
+                f"system {group}",
+                "failed",
+                "expected a scene object",
+                "test",
+            )
+            for group in range(1, 6)
+            for case in range(1, 11)
+        ]
+        selected = prioritize_game_failures(failures)
+        self.assertEqual(len(selected), 6)
+        self.assertEqual({item.feature_id[:6] for item in selected}, {"DFC001", "DFC002", "DFC003"})
+
+    def test_environment_preflight_reports_missing_framework_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            issues = _test_environment_preflight(Path(directory))
+        self.assertEqual(len(issues), 2)
+
     def test_compile_repair_targets_failed_test_and_preserves_source(self) -> None:
         generated: list[tuple[str, str]] = []
 
@@ -96,7 +119,10 @@ class FeatureChecklistValidationTest(unittest.TestCase):
                 test_generator_factory=TestGenerator,
             )
             outcomes = iter((CompileOutcome(False), CompileOutcome(True)))
-            with patch.dict("os.environ", {"MAINFLOW_DYNAMIC_TEST_GENERATION_ATTEMPTS": "2"}):
+            with (
+                patch.dict("os.environ", {"MAINFLOW_DYNAMIC_TEST_GENERATION_ATTEMPTS": "2"}),
+                patch("builtins.print") as progress,
+            ):
                 workflow._generate_dynamic_tests(
                     project_id="test-project",
                     logic_analysis={"features": features},  # type: ignore[arg-type]
@@ -105,6 +131,14 @@ class FeatureChecklistValidationTest(unittest.TestCase):
                     source_root=workspace,
                     compile_validation=lambda _root: next(outcomes),
                 )
+            messages = [call.args[0] for call in progress.call_args_list]
+            self.assertIn("[FLOW] 동적 Checklist 테스트 1/2: Feature 1 생성 중", messages)
+            self.assertIn("[FLOW] 동적 Checklist 테스트 2/2: Feature 2 생성 완료", messages)
+            self.assertIn(
+                "[FLOW] 동적 Checklist 테스트 1/2: Feature 1 생성 중 (소스 시도 1/2)",
+                messages,
+            )
+            self.assertIn("[FLOW] 동적 Checklist 테스트 전체 컴파일 2/2 · 2개 Feature", messages)
             self.assertEqual(
                 [feature_id for feature_id, _ in generated],
                 ["feature-01", "feature-02", "feature-01"],
@@ -486,8 +520,8 @@ class FeatureChecklistValidationTest(unittest.TestCase):
                 source_root=root / "docs",
                 compile_validation=lambda _root: self.fail("compile must not run"),
             )
-        self.assertEqual(outcome.status, "failed")
-        self.assertEqual(outcome.issues[0]["code"], "DYNAMIC_TEST_INFRASTRUCTURE_FAILED")
+        self.assertEqual(outcome.status, "skipped")
+        self.assertEqual(outcome.issues[0]["code"], "DYNAMIC_TEST_INFRASTRUCTURE_UNAVAILABLE")
         self.assertEqual(outcome.attempts, 1)
 
     def test_retry_limit_is_capped_at_ten(self) -> None:
@@ -675,6 +709,13 @@ class FeatureChecklistValidationTest(unittest.TestCase):
             workspace = root / "workspace"
             project = workspace / "game/unity_project"
             project.mkdir(parents=True)
+            (project / "Assets/Scenes").mkdir(parents=True)
+            (project / "Assets/Scenes/Bootstrap.unity").write_text("scene")
+            (project / "Assets/Tests/PlayMode").mkdir(parents=True)
+            (project / "Packages").mkdir()
+            (project / "Packages/manifest.json").write_text(
+                '{"dependencies":{"com.unity.test-framework":"1.3.9"}}'
+            )
             workflow = FeatureChecklistWorkflow(
                 unity_editor="Unity.exe",
                 timeout_seconds=30,
@@ -691,10 +732,10 @@ class FeatureChecklistValidationTest(unittest.TestCase):
                     logic_analysis=logic_analysis,  # type: ignore[arg-type]
                 )
 
-            self.assertEqual(outcome.status, "failed")
+            self.assertEqual(outcome.status, "skipped")
             self.assertEqual(outcome.results[0].feature_id, "DYNAMIC_CHECKLIST")
-            self.assertEqual(outcome.results[0].status, "error")
-            self.assertEqual(outcome.issues[0]["code"], "DYNAMIC_FEATURE_CHECKLIST_FAILED")
+            self.assertEqual(outcome.results[0].status, "skipped")
+            self.assertEqual(outcome.issues[0]["code"], "DYNAMIC_TEST_SOURCE_UNAVAILABLE")
             self.assertIn("static fallback is disabled", outcome.log.lower())
             run_tests.assert_not_called()
             records = json.loads(

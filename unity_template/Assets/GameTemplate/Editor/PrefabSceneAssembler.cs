@@ -243,7 +243,7 @@ namespace TeamIdle.GameTemplate.Editor
                 ["Platformer"] = levelPlan.zones.Any(zone => zone.collectibles.Count > 0)
                     ? new[] { "Player", "Ground", "StageGoal", "Collectible_1" }
                     : new[] { "Player", "Ground", "StageGoal" },
-                ["TowerDefense"] = new[] { "EnemyPath", "Tower", "Base" },
+                ["TowerDefense"] = new[] { "EnemyPath", "Base" },
                 ["CardGame"] = new[] { "OpponentArea", "PlayerArea", "CardSlot_1" },
                 ["VisualNovel"] = new[] { "SceneBackground", "CharacterLeft", "CharacterRight" },
                 ["RaisingSimulation"] = new[] { "Room", "Trainee", "ActivityCard_1" },
@@ -259,6 +259,27 @@ namespace TeamIdle.GameTemplate.Editor
             foreach (var name in names)
             {
                 RequireObject(FindChildByName(generatedRoot.transform, name), name);
+            }
+
+            if (config.Genre == "TowerDefense")
+            {
+                var startingTower = FindChildByName(generatedRoot.transform, "Tower");
+                if (startingTower == null)
+                {
+                    RequireObject(
+                        generatedRoot.GetComponentInChildren<PrototypeTowerBuildController>(true),
+                        "TowerBuildController"
+                    );
+                    if (
+                        generatedRoot.GetComponentsInChildren<PrototypeTowerBuildSlot>(true).Length
+                        == 0
+                    )
+                    {
+                        throw new InvalidOperationException(
+                            "Tower defense scene must contain a starting Tower or at least one tower build slot."
+                        );
+                    }
+                }
             }
 
             if (config.Genre == "Platformer")
