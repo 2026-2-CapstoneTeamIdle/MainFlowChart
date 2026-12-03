@@ -225,26 +225,39 @@ def _execute_workflow(arguments: argparse.Namespace) -> int:
     if arguments.fast_track:
         draft = manager.read_json(final_state["game_logic_draft"])
         integrated = manager.read_json(final_state["integrated_game"])
+        image_validation = manager.read_json(final_state["image_validation_result"])
+        sound_validation = manager.read_json(final_state["sound_validation_result"])
         project_root = manager.ensure_project(final_state["project_id"])
         generated = draft.get("status") == "generated"
         applied = integrated.get("status") == "integrated"
+        assets_validated = all(
+            validation.get("status") == "passed"
+            for validation in (image_validation, sound_validation)
+        )
         output: dict[str, Any] = {
             "mode": "fast-track",
             "project_id": final_state["project_id"],
             "project_root": str(project_root),
-            "status": "generated_unverified" if generated and applied else "failed",
+            "status": "generated_unverified"
+            if generated and applied and assets_validated
+            else "failed",
             "game_validation": {
                 "status": "skipped",
                 "reason": "Fast Track does not run Unity Test Framework.",
             },
             "image_generation": manager.read_json(final_state["image_draft"]),
             "sound_generation": manager.read_json(final_state["sound_draft"]),
+            "image_validation": image_validation,
+            "sound_validation": sound_validation,
             "integrated_game": integrated,
             "final_state": final_state,
         }
         emit_result(output, arguments.result_file, quiet=arguments.quiet_result)
-        if not generated or not applied:
-            print("Fast Track could not produce an integrated Unity project.", file=sys.stderr)
+        if not generated or not applied or not assets_validated:
+            print(
+                "Fast Track could not produce a validated asset-integrated Unity project.",
+                file=sys.stderr,
+            )
             return 1
         return 0
     game_validation = manager.read_json(final_state["game_validation_result"])

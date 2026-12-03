@@ -600,12 +600,16 @@ def _core_unity_checks_passed(outcome: UnityValidationOutcome) -> bool:
 def _hard_validation_passed(outcome: UnityValidationOutcome) -> bool:
     if _has_error_issues(outcome):
         return False
-    has_dynamic_advisory = any(
-        issue["code"] == "DYNAMIC_CHECKLIST_ADVISORY" for issue in outcome.issues
-    )
+    advisory_features = {
+        match.group(1).lower()
+        for issue in outcome.issues
+        if issue["code"] == "DYNAMIC_CHECKLIST_ADVISORY"
+        for match in [re.match(r"^(DFC\w+)\b", issue["message"])]
+        if match is not None
+    }
     return all(
         check["passed"]
-        or (has_dynamic_advisory and check["criterion_id"].startswith("feature_checklist.dfc"))
+        or check["criterion_id"].removeprefix("feature_checklist.") in advisory_features
         for check in outcome.checks
     )
 
@@ -629,9 +633,10 @@ def _append_checklist_evidence(
             }
         )
     for issue in checklist.issues:
-        is_dynamic_failure = issue["code"] == "FEATURE_CHECKLIST_FAILED" and issue[
-            "message"
-        ].startswith("DFC")
+        is_dynamic_failure = issue["code"] in {
+            "FEATURE_CHECKLIST_FAILED",
+            "DYNAMIC_TEST_INFRASTRUCTURE_FAILED",
+        } and issue["message"].startswith("DFC")
         if is_dynamic_failure and not strict_dynamic:
             outcome.issues.append(
                 {

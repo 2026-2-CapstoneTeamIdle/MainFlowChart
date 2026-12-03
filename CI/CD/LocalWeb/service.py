@@ -1971,10 +1971,20 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
     if (
         not failure_messages
         and isinstance(game_validation, dict)
-        and game_validation.get("status") != "passed"
+        and game_validation.get("status") == "failed"
     ):
         summary["failure_stage"] = summary["failure_stage"] or "game_validation"
         failure_messages.extend(_error_messages(game_validation))
+
+    if not failure_messages and summary.get("mode") == "fast-track":
+        for target in ("image", "sound"):
+            asset_validation = payload.get(f"{target}_validation")
+            if isinstance(asset_validation, dict) and asset_validation.get("status") != "passed":
+                summary["failure_stage"] = f"{target}_validation"
+                failure_messages.extend(_error_messages(asset_validation))
+                if not failure_messages:
+                    failure_messages.append(f"{target} 에셋 검증을 통과하지 못했습니다.")
+                break
 
     visual_validation = payload.get("visual_validation")
     if (

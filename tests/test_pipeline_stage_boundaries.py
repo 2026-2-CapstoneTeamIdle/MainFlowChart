@@ -194,6 +194,35 @@ def test_generated_checklist_failures_are_advisory_unless_strict() -> None:
     assert not _hard_validation_passed(strict)
 
 
+def test_dynamic_infrastructure_failure_is_advisory_only_for_its_feature() -> None:
+    checklist = FeatureChecklistOutcome(
+        "failed",
+        1,
+        [
+            ChecklistResult(
+                "DFC003_01", "이동", "failed", "Unity timed out", "test", "infrastructure"
+            ),
+            ChecklistResult("DFC004_01", "공격", "failed", "no damage", "test"),
+        ],
+        [
+            {
+                "code": "DYNAMIC_TEST_INFRASTRUCTURE_FAILED",
+                "severity": "warning",
+                "message": "DFC003_01 이동: Unity timed out",
+            }
+        ],
+        "nunit evidence",
+    )
+    outcome = UnityValidationOutcome(checks=[], issues=[], unity_log="")
+
+    _append_checklist_evidence(outcome, checklist, strict_dynamic=False)
+
+    assert outcome.issues[0]["code"] == "DYNAMIC_CHECKLIST_ADVISORY"
+    assert not _hard_validation_passed(outcome)
+    outcome.checks[1]["passed"] = True
+    assert _hard_validation_passed(outcome)
+
+
 def test_dynamic_checklist_failure_does_not_block_validated_game(tmp_path: Path) -> None:
     manager = MagicMock()
     manager.read_json.side_effect = [

@@ -2379,3 +2379,56 @@ def test_workflow_summary_extracts_failed_stage_and_features(
         "generated_feature_06",
     ]
     assert "final_state" not in summary["error_summary"]
+
+
+def test_fast_track_summary_does_not_report_skipped_validation_as_failure(tmp_path: Path):
+    service = _load_service_module()
+    result_path = tmp_path / "workflow_result.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "mode": "fast-track",
+                "status": "generated_unverified",
+                "game_validation": {"status": "skipped"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = service._summarize_workflow_result(result_path, 0)
+
+    assert summary["status"] == "passed"
+    assert summary["mode"] == "fast-track"
+    assert summary["failure_stage"] is None
+    assert summary["error_summary"] == ""
+
+
+def test_fast_track_summary_reports_asset_validation_failure(tmp_path: Path):
+    service = _load_service_module()
+    result_path = tmp_path / "workflow_result.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "mode": "fast-track",
+                "status": "failed",
+                "game_validation": {"status": "skipped"},
+                "image_validation": {
+                    "status": "failed",
+                    "issues": [
+                        {
+                            "code": "image-plan-complete",
+                            "severity": "error",
+                            "message": "missing sprite",
+                        }
+                    ],
+                },
+                "sound_validation": {"status": "passed"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    summary = service._summarize_workflow_result(result_path, 1)
+
+    assert summary["failure_stage"] == "image_validation"
+    assert "missing sprite" in summary["error_summary"]
