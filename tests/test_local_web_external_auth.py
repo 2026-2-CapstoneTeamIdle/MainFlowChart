@@ -54,6 +54,13 @@ class ClaudeAuthManagerTests(unittest.TestCase):
 
 
 class GeminiAuthManagerTests(unittest.TestCase):
+    def test_gemini_home_points_to_parent_of_config_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(external_auth.os.environ, {"GEMINI_CLI_HOME": directory}):
+                manager = external_auth.GeminiAuthManager("gemini")
+
+            self.assertEqual(manager._config_directory, Path(directory) / ".gemini")
+
     def test_oauth_cache_is_not_reported_as_verified_authentication(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
@@ -99,6 +106,8 @@ class GeminiAuthManagerTests(unittest.TestCase):
             payload = json.loads((config / "settings.json").read_text(encoding="utf-8"))
 
         self.assertTrue(payload["general"]["previewFeatures"])
+        self.assertFalse(payload["general"]["enableAutoUpdate"])
+        self.assertFalse(payload["general"]["enableAutoUpdateNotification"])
         self.assertEqual(payload["security"]["auth"]["selectedType"], "oauth-personal")
 
     def test_logout_removes_only_known_oauth_files(self) -> None:

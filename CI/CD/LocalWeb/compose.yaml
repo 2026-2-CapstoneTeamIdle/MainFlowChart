@@ -36,7 +36,7 @@ services:
       MAINFLOW_HOST_WORKSPACE: ${MAINFLOW_HOST_WORKSPACE:-}
       CODEX_HOME: /home/mainflow/.codex
       CLAUDE_CONFIG_DIR: /home/mainflow/.claude
-      GEMINI_CLI_HOME: /home/mainflow/.gemini
+      GEMINI_CLI_HOME: /home/mainflow
       UNITY_EDITOR_PATH: /opt/unity/Editor/Unity
       UNITY_CLI_HOME: /opt/unity-cli
       UNITY_NO_CONSENT_PROMPT: "1"

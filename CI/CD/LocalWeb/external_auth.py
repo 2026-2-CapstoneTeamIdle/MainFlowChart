@@ -181,8 +181,12 @@ class GeminiAuthManager:
             if executable
             else _find_executable("MAINFLOW_GEMINI_CLI_PATH", "gemini")
         )
-        configured = config_directory or os.environ.get("GEMINI_CLI_HOME")
-        self._config_directory = Path(configured) if configured else Path.home() / ".gemini"
+        # Gemini CLI treats GEMINI_CLI_HOME as the home directory and then
+        # appends ".gemini". An explicit config_directory already points there.
+        cli_home = Path(os.environ.get("GEMINI_CLI_HOME") or Path.home())
+        self._config_directory = (
+            Path(config_directory) if config_directory else cli_home / ".gemini"
+        )
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
         self._master_fd: int | None = None
@@ -323,6 +327,13 @@ class GeminiAuthManager:
         if not isinstance(auth, dict):
             auth = security["auth"] = {}
         auth["selectedType"] = "oauth-personal"
+        general = payload.setdefault("general", {})
+        if not isinstance(general, dict):
+            general = payload["general"] = {}
+        # The Docker image pins Gemini CLI. Its self-update cannot replace the
+        # root-owned installation and otherwise loops before showing OAuth.
+        general["enableAutoUpdate"] = False
+        general["enableAutoUpdateNotification"] = False
         settings_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
