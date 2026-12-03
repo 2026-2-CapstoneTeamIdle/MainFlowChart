@@ -42,6 +42,7 @@ VISUAL_PROVIDER_ENV = "LLM_VISUAL_VALIDATION_PROVIDER"
 VISUAL_MODEL_ENV = "LLM_VISUAL_VALIDATION_MODEL"
 VISUAL_MAX_TOKENS_ENV = "LLM_VISUAL_VALIDATION_MAX_TOKENS"
 VISUAL_REVIEW_ATTEMPTS_ENV = "LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS"
+VISUAL_FORCE_ROUNDS_ENV = "MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS"
 DEFAULT_VLM_MODEL = "qwen3-vl-4b-instruct-q4-k-m"
 MAX_VISUAL_ATTEMPTS = 3
 REQUIRED_VISUAL_IDS = frozenset(
@@ -78,6 +79,16 @@ def visual_attempt_limit(value: str | None = None) -> int:
     if not 1 <= attempts <= MAX_VISUAL_ATTEMPTS:
         raise ValueError(f"{VISUAL_ATTEMPTS_ENV} must be between 1 and 3")
     return attempts
+
+
+def visual_force_rounds_enabled(value: str | None = None) -> bool:
+    normalized = value if value is not None else os.environ.get(VISUAL_FORCE_ROUNDS_ENV, "0")
+    normalized = normalized.strip().lower()
+    if normalized in {"1", "true", "yes", "on", "enabled"}:
+        return True
+    if normalized in {"0", "false", "no", "off", "disabled"}:
+        return False
+    raise ValueError(f"{VISUAL_FORCE_ROUNDS_ENV} must be enabled or disabled")
 
 
 def load_visual_checklist(path: Path) -> tuple[str, tuple[str, ...]]:
@@ -250,18 +261,63 @@ class VisualVLMReviewer:
         if not 1 <= response_attempts <= 3:
             raise ValueError(f"{VISUAL_REVIEW_ATTEMPTS_ENV} must be between 1 and 3")
         last_error: ValueError | None = None
+        last_payload: dict[str, Any] | None = None
         for _ in range(response_attempts):
             try:
-                payload = self._validate(
-                    self._normalize(_strict_json(asyncio.run(call()))), checklist_ids
-                )
+                last_payload = self._normalize(_strict_json(asyncio.run(call())))
+                payload = self._validate(last_payload, checklist_ids)
                 return payload, settings.model
             except ValueError as error:
                 last_error = error
+        if (
+            last_payload is not None
+            and last_error is not None
+            and "every checklist criterion exactly once" in str(last_error)
+        ):
+            completed = self._complete_missing_results(last_payload, checklist_ids)
+            return self._validate(completed, checklist_ids), settings.model
         raise ValueError(
             f"Visual review returned an invalid checklist after {response_attempts} attempts: "
             f"{last_error}"
         )
+
+    @staticmethod
+    def _complete_missing_results(
+        payload: dict[str, Any], checklist_ids: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Preserve valid local-VLM evidence and mark omitted criteria unverifiable."""
+
+        raw_results = payload.get("checklist_results")
+        if not isinstance(raw_results, list):
+            raise ValueError("Visual review requires checklist_results before completion")
+        by_id = {
+            str(item.get("criterion_id")): item
+            for item in raw_results
+            if isinstance(item, dict) and item.get("criterion_id") in checklist_ids
+        }
+        missing = [criterion_id for criterion_id in checklist_ids if criterion_id not in by_id]
+        if not missing:
+            raise ValueError("Visual review contained duplicate checklist criteria")
+        payload["checklist_results"] = [
+            by_id.get(
+                criterion_id,
+                {
+                    "criterion_id": criterion_id,
+                    "status": "unverifiable",
+                    "message": "Local VLM omitted this criterion.",
+                    "evidence": [],
+                },
+            )
+            for criterion_id in checklist_ids
+        ]
+        payload["status"] = "needs_revision"
+        score = payload.get("score")
+        payload["score"] = min(float(score), 79.0) if isinstance(score, (int, float)) else 0.0
+        summary = str(payload.get("summary", "")).strip()
+        payload["summary"] = (
+            f"{summary} Missing criteria marked unverifiable: {', '.join(missing)}."
+        ).strip()
+        return payload
 
     @staticmethod
     def _prompt(
@@ -505,6 +561,7 @@ class VisualValidationWorkflow:
         repair_factory: Callable[[], FeatureChecklistRepairAI] = (
             FeatureChecklistRepairAI.from_environment
         ),
+        force_all_rounds: bool = False,
     ) -> None:
         if not 1 <= attempts <= MAX_VISUAL_ATTEMPTS:
             raise ValueError("Visual validation attempts must be between 1 and 3")
@@ -517,6 +574,7 @@ class VisualValidationWorkflow:
         self.reviewer_factory = reviewer_factory
         self.capture = capture or UnityVisualCapture(editor, timeout_seconds)
         self.repair_factory = repair_factory
+        self.force_all_rounds = force_all_rounds
 
     def run(
         self,
@@ -527,6 +585,7 @@ class VisualValidationWorkflow:
         logic: LogicAnalysis,
         draft: GameLogicDraft,
         record_image: Callable[[str, bytes], ArtifactReference],
+        allow_failed_game: bool = False,
     ) -> VisualValidationResult:
         checklist, checklist_ids = load_visual_checklist(self.checklist_path)
         inventory = self._inventory(project_root)
@@ -534,27 +593,48 @@ class VisualValidationWorkflow:
         target_reference = record_image("visual/target.png", target)
         attempts: list[VisualValidationAttempt] = []
         model = "none"
+        diagnostic_limitations = (
+            [
+                "Upstream game validation did not pass. Visual results are diagnostic and "
+                "must not be treated as evidence of a complete or playable game."
+            ]
+            if allow_failed_game
+            else []
+        )
 
-        initial = self._hard_validation(project_root, workspace_root, draft, request)
-        if not initial.compile_passed or not initial.feature_checklist_passed:
+        initial = self._hard_validation(
+            project_root,
+            workspace_root,
+            draft,
+            request,
+            allow_failed_game=allow_failed_game,
+        )
+        if not initial.compile_passed or (
+            not initial.feature_checklist_passed and not allow_failed_game
+        ):
             return {
                 "report_version": "1.0.0",
                 "contract_version": request["contract_version"],
                 "mode": "enabled",
                 "status": "failed",
                 "model": model,
-                "max_attempts": self.attempts,
+                "max_attempts": self.attempts + 1,
+                "max_repair_rounds": self.attempts,
                 "attempts": [],
                 "target_image": target_reference,
-                "summary": "Visual capture was blocked because compile or feature checks failed.",
+                "scope": "diagnostic" if allow_failed_game else "validated_game",
+                "limitations": diagnostic_limitations,
+                "summary": "Visual capture was blocked because compilation failed."
+                if not initial.compile_passed
+                else "Visual capture was blocked because feature checks failed.",
             }
 
-        for attempt_number in range(1, self.attempts + 1):
+        for repair_round in range(self.attempts + 1):
             current, _ = self.capture.capture(project_root)
             capture_name = (
                 "visual/initial.png"
-                if attempt_number == 1
-                else f"visual/vlm_round_{attempt_number - 1:02d}.png"
+                if repair_round == 0
+                else f"visual/vlm_round_{repair_round:02d}.png"
             )
             current_reference = record_image(capture_name, current)
             review, model = self.reviewer_factory().review(
@@ -566,7 +646,7 @@ class VisualValidationWorkflow:
                 inventory=inventory,
             )
             attempt: VisualValidationAttempt = {
-                "attempt": attempt_number,
+                "attempt": repair_round,
                 "status": review["status"],
                 "score": float(review["score"]),
                 "summary": str(review.get("summary", "")),
@@ -579,20 +659,30 @@ class VisualValidationWorkflow:
             }
             attempts.append(attempt)
             if review["status"] == "passed":
-                return {
-                    "report_version": "1.0.0",
-                    "contract_version": request["contract_version"],
-                    "mode": "enabled",
-                    "status": "passed",
-                    "model": model,
-                    "max_attempts": self.attempts,
-                    "attempts": attempts,
-                    "target_image": target_reference,
-                    "summary": f"Visual validation passed on attempt {attempt_number}.",
-                }
+                if not self.force_all_rounds or repair_round == self.attempts:
+                    return {
+                        "report_version": "1.0.0",
+                        "contract_version": request["contract_version"],
+                        "mode": "enabled",
+                        "status": "passed",
+                        "model": model,
+                        "max_attempts": self.attempts + 1,
+                        "max_repair_rounds": self.attempts,
+                        "attempts": attempts,
+                        "target_image": target_reference,
+                        "scope": "diagnostic" if allow_failed_game else "validated_game",
+                        "limitations": diagnostic_limitations,
+                        "summary": (
+                            f"Diagnostic visual validation passed after repair round "
+                            f"{repair_round}."
+                            if allow_failed_game
+                            else f"Visual validation passed after repair round {repair_round}."
+                        ),
+                    }
+                continue
             repair_directives = analyze_visual_findings(review, inventory)
             attempt["repair_directives"] = repair_directives
-            if attempt_number == self.attempts:
+            if repair_round == self.attempts:
                 break
             try:
                 repair = self._repair(
@@ -602,10 +692,13 @@ class VisualValidationWorkflow:
                     request,
                     review,
                     repair_directives,
+                    allow_failed_game=allow_failed_game,
                 )
             except Exception as error:  # noqa: BLE001 - retain the completed visual evidence
                 attempt["status"] = "failed"
                 attempt["summary"] += f" Repair failed: {type(error).__name__}: {error}"
+                if self.force_all_rounds:
+                    continue
                 break
             attempt["modified_files"] = repair.modified_files
             attempt["compile_passed"] = repair.compile_passed
@@ -617,10 +710,17 @@ class VisualValidationWorkflow:
             "mode": "enabled",
             "status": "failed",
             "model": model,
-            "max_attempts": self.attempts,
+            "max_attempts": self.attempts + 1,
+            "max_repair_rounds": self.attempts,
             "attempts": attempts,
             "target_image": target_reference,
-            "summary": f"Visual validation did not pass within {self.attempts} attempts.",
+            "scope": "diagnostic" if allow_failed_game else "validated_game",
+            "limitations": diagnostic_limitations,
+            "summary": (
+                f"Diagnostic visual validation did not pass after {self.attempts} repair rounds."
+                if allow_failed_game
+                else f"Visual validation did not pass after {self.attempts} repair rounds."
+            ),
         }
 
     def _repair(
@@ -631,6 +731,8 @@ class VisualValidationWorkflow:
         request: ParsedRequest,
         review: dict[str, Any],
         repair_directives: list[dict[str, Any]],
+        *,
+        allow_failed_game: bool = False,
     ) -> VisualRepairOutcome:
         snapshots = {
             path: (project_root / path).read_text(encoding="utf-8")
@@ -669,8 +771,16 @@ class VisualValidationWorkflow:
             f"{json.dumps(repair_directives, ensure_ascii=False)}\n\nVISUAL_REVIEW:\n"
             f"{json.dumps(review, ensure_ascii=False)}",
         )
-        validation = self._hard_validation(project_root, workspace_root, draft, request)
-        if not validation.compile_passed or not validation.feature_checklist_passed:
+        validation = self._hard_validation(
+            project_root,
+            workspace_root,
+            draft,
+            request,
+            allow_failed_game=allow_failed_game,
+        )
+        if not validation.compile_passed or (
+            not validation.feature_checklist_passed and not allow_failed_game
+        ):
             for path in plan.target_files:
                 previous = snapshots.get(path)
                 if previous is not None:
@@ -688,15 +798,25 @@ class VisualValidationWorkflow:
         workspace_root: Path,
         draft: GameLogicDraft,
         request: ParsedRequest,
+        *,
+        allow_failed_game: bool = False,
     ) -> VisualRepairOutcome:
         validator = UnityProjectValidator(
             mode="required",
             unity_editor=self.editor,
             timeout_seconds=self.timeout_seconds,
         )
-        compile_outcome = validator.validate(project_root, draft, request)
+        compile_outcome = validator.compile_sources(project_root)
         if compile_outcome.status != "passed":
             return VisualRepairOutcome([], False, False, compile_outcome.unity_log)
+        if allow_failed_game:
+            return VisualRepairOutcome(
+                [],
+                True,
+                False,
+                compile_outcome.unity_log
+                + "\nDiagnostic visual validation skipped repeated feature checks.",
+            )
         checklist = FeatureChecklistWorkflow(
             unity_editor=self.editor,
             timeout_seconds=self.timeout_seconds,
@@ -705,7 +825,12 @@ class VisualValidationWorkflow:
             project_root=project_root,
             workspace_root=workspace_root,
             source_root=self.source_docs,
-            compile_validation=lambda root: validator.validate(root, draft, request),
+            compile_validation=lambda root: validator.validate(
+                root,
+                draft,
+                request,
+                allow_failed_diagnostic=allow_failed_game,
+            ),
         )
         return VisualRepairOutcome(
             [],

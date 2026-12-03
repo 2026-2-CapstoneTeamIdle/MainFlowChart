@@ -15,6 +15,7 @@ from game_pipeline.visual_validation import (
     analyze_visual_findings,
     load_visual_checklist,
     visual_attempt_limit,
+    visual_force_rounds_enabled,
     visual_validation_enabled,
 )
 from mainflow.ArtifactManager import ArtifactManager
@@ -170,10 +171,65 @@ class VisualValidationTest(unittest.TestCase):
                 manager.read_bytes(result["ui_readability"]["screenshot"]), b"captured-png"
             )
 
-    def test_placeholder_image_backend_skips_visual_provider_calls(self) -> None:
+    def test_failed_game_and_placeholder_assets_still_run_diagnostic_vlm(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = ArtifactManager(directory)
             project_id = manager.create_project()
+            parsed_request = manager.write_json(
+                project_id,
+                "data",
+                "parsed_request.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "image_style": "Pixel Art",
+                    "mood_style": "Fantasy",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "condition": "적을 자동 공격한다.",
+                    "custom_image": None,
+                },
+                producer="test",
+            )
+            logic_analysis = manager.write_json(
+                project_id,
+                "data",
+                "logic_analysis.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "logic_analysis_id": "logic",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "mood_style": "Fantasy",
+                    "core_loop": "survive",
+                    "features": [],
+                    "criteria": [],
+                },
+                producer="test",
+            )
+            game_draft = manager.write_json(
+                project_id,
+                "game",
+                "game_logic_draft.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "draft_id": "draft",
+                    "status": "failed",
+                    "engine": "Unity",
+                    "entry_scene": "Assets/Scenes/Bootstrap.unity",
+                    "source_artifacts": [],
+                    "required_image_asset_ids": [],
+                    "required_sound_asset_ids": [],
+                    "notes": [],
+                },
+                producer="test",
+            )
+            game_validation = manager.write_json(
+                project_id,
+                "validation",
+                "game_validation_result.json",
+                {"status": "failed"},
+                producer="test",
+            )
             image_draft = manager.write_json(
                 project_id,
                 "image",
@@ -185,18 +241,55 @@ class VisualValidationTest(unittest.TestCase):
                 },
                 producer="test",
             )
-            state = {"project_id": project_id, "image_draft": image_draft}
+            state = {
+                "project_id": project_id,
+                "parsed_request": parsed_request,
+                "logic_analysis": logic_analysis,
+                "game_logic_draft": game_draft,
+                "game_validation_result": game_validation,
+                "image_draft": image_draft,
+            }
+            workflow = MagicMock()
+            workflow.run.return_value = {
+                "report_version": "1.0.0",
+                "contract_version": CONTRACT_VERSION,
+                "mode": "enabled",
+                "status": "passed",
+                "model": "test-vlm",
+                "max_attempts": 3,
+                "attempts": [],
+                "target_image": None,
+                "scope": "diagnostic",
+                "limitations": ["upstream validation failed"],
+                "summary": "diagnostic pass",
+            }
 
             with (
                 patch.dict("os.environ", {"MAINFLOW_VISUAL_VALIDATION": "1"}, clear=True),
                 patch("mainflow.nodes.visual_validation.ArtifactManager", return_value=manager),
-                patch("mainflow.nodes.visual_validation.VisualValidationWorkflow") as workflow,
+                patch(
+                    "mainflow.nodes.visual_validation.UnityProjectValidator._read_project_version",
+                    return_value="6000.0.71f1",
+                ),
+                patch(
+                    "mainflow.nodes.visual_validation.UnityProjectValidator.find_unity_editor",
+                    return_value=Path("Unity"),
+                ),
+                patch(
+                    "mainflow.nodes.visual_validation.VisualValidationWorkflow",
+                    return_value=workflow,
+                ),
+                patch(
+                    "mainflow.nodes.visual_validation.run_visual_quality_report",
+                    return_value=None,
+                ),
             ):
                 reference = visual_validation_node(state)["visual_validation_result"]
 
             result = manager.read_json(reference)
-            self.assertEqual((result["mode"], result["status"]), ("disabled", "skipped"))
-            workflow.assert_not_called()
+            self.assertEqual((result["mode"], result["status"]), ("enabled", "passed"))
+            self.assertEqual(result["scope"], "diagnostic")
+            self.assertTrue(workflow.run.call_args.kwargs["allow_failed_game"])
 
     def test_vlm_retries_incomplete_checklist_response(self) -> None:
         checklist_ids = tuple(f"VC{index:02d}" for index in range(1, 14))
@@ -258,6 +351,63 @@ class VisualValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(responses, [])
 
+    def test_local_vlm_omissions_are_recorded_as_unverifiable_after_retries(self) -> None:
+        checklist_ids = tuple(f"VC{index:02d}" for index in range(1, 14))
+        response = json.dumps(
+            {
+                "status": "needs_revision",
+                "score": 50,
+                "summary": "incomplete",
+                "results": [
+                    {"id": criterion_id, "s": "passed", "m": "visible"}
+                    for criterion_id in checklist_ids[:-1]
+                ],
+                "findings": [],
+            }
+        )
+
+        class Provider:
+            async def complete(self, *args, **kwargs):
+                return LLMProviderResponse(text=response)
+
+            async def aclose(self):
+                return None
+
+        with (
+            patch(
+                "game_pipeline.visual_validation.create_llm_provider",
+                return_value=Provider(),
+            ),
+            patch.dict(
+                "os.environ",
+                {
+                    "LLM_VISUAL_VALIDATION_PROVIDER": "local",
+                    "LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS": "2",
+                },
+                clear=True,
+            ),
+        ):
+            result, _ = VisualVLMReviewer().review(
+                target=b"target",
+                current=b"current",
+                checklist="visual checklist",
+                checklist_ids=checklist_ids,
+                request={
+                    "contract_version": CONTRACT_VERSION,
+                    "image_style": "Pixel Art",
+                    "mood_style": "Horror",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "condition": "생존한다.",
+                    "custom_image": None,
+                },
+                inventory=[],
+            )
+
+        self.assertEqual(result["status"], "needs_revision")
+        self.assertEqual(len(result["checklist_results"]), len(checklist_ids))
+        self.assertEqual(result["checklist_results"][-1]["status"], "unverifiable")
+
     def test_target_generator_uses_validation_scoped_node_runner_image(self) -> None:
         reference = {
             "contract_version": CONTRACT_VERSION,
@@ -315,6 +465,8 @@ class VisualValidationTest(unittest.TestCase):
     def test_mode_and_attempt_bounds(self) -> None:
         self.assertTrue(visual_validation_enabled("enabled"))
         self.assertFalse(visual_validation_enabled("off"))
+        self.assertTrue(visual_force_rounds_enabled("enabled"))
+        self.assertFalse(visual_force_rounds_enabled("off"))
         self.assertEqual(visual_attempt_limit("3"), MAX_VISUAL_ATTEMPTS)
         with self.assertRaises(ValueError):
             visual_attempt_limit("4")
@@ -518,6 +670,210 @@ class VisualValidationTest(unittest.TestCase):
                     "visual/vlm_round_01.png",
                 ],
             )
+
+    def test_forced_three_repair_rounds_record_four_gameplay_screens(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "unity_project"
+            (project / "Assets").mkdir(parents=True)
+            checklist = root / "Visual Checklist.md"
+            checklist.write_text("| VC01 | yes | layout | pass |", encoding="utf-8")
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=checklist,
+                source_docs=root,
+                attempts=3,
+                target_generator=_Target(),
+                reviewer_factory=lambda: _Reviewer(["passed"] * 4),
+                capture=_Capture(),
+                force_all_rounds=True,
+            )
+            workflow._hard_validation = lambda *args, **kwargs: VisualRepairOutcome(  # type: ignore[method-assign]
+                [], True, True, "ok"
+            )
+            images = []
+
+            def record(name, content):
+                images.append(name)
+                return {
+                    "contract_version": CONTRACT_VERSION,
+                    "artifact_id": name,
+                    "project_id": "20261202_03",
+                    "category": "validation",
+                    "relative_path": name,
+                    "media_type": "image/png",
+                    "size_bytes": len(content),
+                    "sha256": "0" * 64,
+                    "created_at": "now",
+                    "producer": "test",
+                }
+
+            result = workflow.run(
+                project_root=project,
+                workspace_root=root,
+                request={
+                    "contract_version": CONTRACT_VERSION,
+                    "image_style": "Pixel Art",
+                    "mood_style": "Horror",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "condition": "몰려오는 적을 피해 생존한다.",
+                    "custom_image": None,
+                },
+                logic={
+                    "contract_version": CONTRACT_VERSION,
+                    "logic_analysis_id": "logic",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "mood_style": "Horror",
+                    "core_loop": "survive",
+                    "features": [],
+                    "criteria": [],
+                },
+                draft={
+                    "contract_version": CONTRACT_VERSION,
+                    "draft_id": "draft",
+                    "status": "generated",
+                    "engine": "Unity",
+                    "entry_scene": "Assets/Scenes/Bootstrap.unity",
+                    "source_artifacts": [],
+                    "required_image_asset_ids": [],
+                    "required_sound_asset_ids": [],
+                    "notes": [],
+                },
+                record_image=record,
+            )
+
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["max_attempts"], 4)
+            self.assertEqual(result["max_repair_rounds"], 3)
+            self.assertEqual([attempt["attempt"] for attempt in result["attempts"]], [0, 1, 2, 3])
+            self.assertEqual(
+                images,
+                [
+                    "visual/target.png",
+                    "visual/initial.png",
+                    "visual/vlm_round_01.png",
+                    "visual/vlm_round_02.png",
+                    "visual/vlm_round_03.png",
+                ],
+            )
+
+    def test_workflow_captures_and_reviews_when_feature_validation_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "unity_project"
+            (project / "Assets").mkdir(parents=True)
+            checklist = root / "Visual Checklist.md"
+            checklist.write_text("| VC01 | yes | layout | pass |", encoding="utf-8")
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=checklist,
+                source_docs=root,
+                attempts=1,
+                target_generator=_Target(),
+                reviewer_factory=lambda: _Reviewer(["passed"]),
+                capture=_Capture(),
+            )
+            workflow._hard_validation = lambda *args, **kwargs: VisualRepairOutcome(  # type: ignore[method-assign]
+                [], True, False, "feature check failed"
+            )
+            images = []
+
+            def record(name, content):
+                images.append(name)
+                return {
+                    "contract_version": CONTRACT_VERSION,
+                    "artifact_id": name,
+                    "project_id": "20261202_01",
+                    "category": "validation",
+                    "relative_path": name,
+                    "media_type": "image/png",
+                    "size_bytes": len(content),
+                    "sha256": "0" * 64,
+                    "created_at": "now",
+                    "producer": "test",
+                }
+
+            result = workflow.run(
+                project_root=project,
+                workspace_root=root,
+                request={
+                    "contract_version": CONTRACT_VERSION,
+                    "image_style": "Pixel Art",
+                    "mood_style": "Dark Fantasy",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "condition": "적을 자동 공격하며 생존한다.",
+                    "custom_image": None,
+                },
+                logic={
+                    "contract_version": CONTRACT_VERSION,
+                    "logic_analysis_id": "logic",
+                    "genre": "뱀서류",
+                    "viewpoint": "탑다운",
+                    "mood_style": "Dark Fantasy",
+                    "core_loop": "survive",
+                    "features": [],
+                    "criteria": [],
+                },
+                draft={
+                    "contract_version": CONTRACT_VERSION,
+                    "draft_id": "draft",
+                    "status": "failed",
+                    "engine": "Unity",
+                    "entry_scene": "Assets/Scenes/Bootstrap.unity",
+                    "source_artifacts": [],
+                    "required_image_asset_ids": [],
+                    "required_sound_asset_ids": [],
+                    "notes": [],
+                },
+                record_image=record,
+                allow_failed_game=True,
+            )
+
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["scope"], "diagnostic")
+            self.assertEqual(images, ["visual/target.png", "visual/initial.png"])
+
+    def test_diagnostic_hard_validation_skips_repeated_feature_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            validator = MagicMock()
+            validator.compile_sources.return_value = MagicMock(
+                status="passed",
+                unity_log="compiled",
+            )
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=root / "Visual Checklist.md",
+                source_docs=root,
+                attempts=1,
+                target_generator=_Target(),
+            )
+            with (
+                patch(
+                    "game_pipeline.visual_validation.UnityProjectValidator",
+                    return_value=validator,
+                ),
+                patch(
+                    "game_pipeline.visual_validation.FeatureChecklistWorkflow"
+                ) as feature_workflow,
+            ):
+                outcome = workflow._hard_validation(
+                    root / "unity_project",
+                    root,
+                    MagicMock(),
+                    MagicMock(),
+                    allow_failed_game=True,
+                )
+
+            self.assertTrue(outcome.compile_passed)
+            self.assertFalse(outcome.feature_checklist_passed)
+            feature_workflow.assert_not_called()
 
     def test_invalid_mode_value_is_rejected(self) -> None:
         with patch.dict("os.environ", {}, clear=True), self.assertRaises(ValueError):

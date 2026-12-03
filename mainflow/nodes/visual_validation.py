@@ -28,6 +28,7 @@ from game_pipeline.visual_validation import (
     VisualValidationWorkflow,
     build_visual_target_prompt,
     visual_attempt_limit,
+    visual_force_rounds_enabled,
     visual_validation_enabled,
 )
 from mainflow.ArtifactManager import ArtifactManager
@@ -120,25 +121,7 @@ def visual_validation_node(
 ) -> VisualValidationAgentOutput:
     manager = ArtifactManager()
     project_id = state["project_id"]
-    game_draft_reference = state.get("game_logic_draft")
-    game_draft = manager.read_json(game_draft_reference) if game_draft_reference else None
-    if game_draft is not None and game_draft["status"] == "failed":
-        log("게임 구현 실패로 Unity 화면 캡처와 VLM 검증을 생략합니다.")
-        return _write_result(
-            manager,
-            project_id,
-            {
-                "report_version": "1.0.0",
-                "contract_version": CONTRACT_VERSION,
-                "mode": "disabled",
-                "status": "skipped",
-                "model": "none",
-                "max_attempts": visual_attempt_limit(),
-                "attempts": [],
-                "target_image": None,
-                "summary": "Game generation failed before visual validation.",
-            },
-        )
+    allow_failed_game = False
     ui_readability = _audit_applied_ui(manager, state)
 
     if not visual_validation_enabled():
@@ -149,7 +132,8 @@ def visual_validation_node(
             "mode": "disabled",
             "status": "skipped",
             "model": "none",
-            "max_attempts": visual_attempt_limit(),
+            "max_attempts": visual_attempt_limit() + 1,
+            "max_repair_rounds": visual_attempt_limit(),
             "attempts": [],
             "target_image": None,
             "summary": "MAINFLOW_VISUAL_VALIDATION is disabled.",
@@ -160,30 +144,10 @@ def visual_validation_node(
         _attach_quality_report(result, quality_report)
         return _write_result(manager, project_id, result)
 
-    image_draft_reference = state.get("image_draft")
-    if image_draft_reference is not None:
-        image_draft = manager.read_json(image_draft_reference)
-        if "generator=placeholder" in image_draft.get("notes", []):
-            log("실제 이미지 백엔드가 없어 목표 이미지 생성과 VLM 시각 검증을 건너뜁니다.")
-            result = {
-                "report_version": "1.0.0",
-                "contract_version": CONTRACT_VERSION,
-                "mode": "disabled",
-                "status": "skipped",
-                "model": "none",
-                "max_attempts": visual_attempt_limit(),
-                "attempts": [],
-                "target_image": None,
-                "summary": (
-                    "Visual validation was automatically skipped because the image backend "
-                    "produced placeholders instead of real assets."
-                ),
-            }
-            quality_report = run_visual_quality_report(manager, state)
-            _attach_quality_report(result, quality_report)
-            return _write_result(manager, project_id, result)
-
-    log("목표 화면과 Unity 캡처를 VLM으로 비교하고 최대 3회 안에서 수정합니다.")
+    log(
+        "최초 화면을 저장한 뒤 목표 화면과 Unity 캡처를 VLM으로 비교하고 "
+        f"최대 {visual_attempt_limit()}회 수정합니다."
+    )
     try:
         request = cast(ParsedRequest, manager.read_json(state["parsed_request"]))
         logic = cast(LogicAnalysis, manager.read_json(state["logic_analysis"]))
@@ -192,8 +156,12 @@ def visual_validation_node(
             GameValidationResult,
             manager.read_json(state["game_validation_result"]),
         )
-        if game_validation["status"] != "passed":
-            raise RuntimeError("Visual validation requires passed game validation")
+        allow_failed_game = game_validation["status"] != "passed" or draft["status"] == "failed"
+        if allow_failed_game:
+            log(
+                "게임 기능 검증은 실패했지만 실행 가능한 진단용 프로젝트로 "
+                "화면 캡처와 VLM 검증을 계속합니다."
+            )
 
         workspace_root = manager.ensure_project(project_id)
         project_root = manager.resolve_project_path(project_id, VISUAL_PROJECT_ROOT)
@@ -223,6 +191,7 @@ def visual_validation_node(
             source_docs=repository_root / "docs",
             attempts=visual_attempt_limit(),
             target_generator=RunNodeLLMVisualTargetGenerator(manager),
+            force_all_rounds=visual_force_rounds_enabled(),
         ).run(
             project_root=project_root,
             workspace_root=workspace_root,
@@ -230,6 +199,7 @@ def visual_validation_node(
             logic=logic,
             draft=draft,
             record_image=record_image,
+            allow_failed_game=allow_failed_game,
         )
     except Exception as error:  # noqa: BLE001 - persist failure at the workflow boundary
         result = {
@@ -238,14 +208,25 @@ def visual_validation_node(
             "mode": "enabled",
             "status": "failed",
             "model": os.environ.get(VISUAL_MODEL_ENV, DEFAULT_VLM_MODEL),
-            "max_attempts": visual_attempt_limit(),
+            "max_attempts": visual_attempt_limit() + 1,
+            "max_repair_rounds": visual_attempt_limit(),
             "attempts": [],
             "target_image": None,
             "summary": f"{type(error).__name__}: {error}",
         }
+        if allow_failed_game:
+            result["scope"] = "diagnostic"
+            result["limitations"] = [
+                "Upstream game validation did not pass. Visual results are diagnostic and "
+                "must not be treated as evidence of a complete or playable game."
+            ]
     if ui_readability is not None:
         result["ui_readability"] = ui_readability
-    quality_report = run_visual_quality_report(manager, state)
+    quality_report = run_visual_quality_report(
+        manager,
+        state,
+        allow_failed_game=allow_failed_game,
+    )
     _attach_quality_report(result, quality_report)
     return _write_result(manager, project_id, result)
 

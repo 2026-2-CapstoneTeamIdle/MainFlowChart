@@ -895,9 +895,12 @@ class VisualValidationResult(TypedDict):
     status: Literal["passed", "failed", "skipped"]
     model: str
     max_attempts: int
+    max_repair_rounds: NotRequired[int]
     attempts: list[VisualValidationAttempt]
     target_image: ArtifactReference | None
     summary: str
+    scope: NotRequired[Literal["validated_game", "diagnostic"]]
+    limitations: NotRequired[list[str]]
     ui_readability: NotRequired[dict[str, object]]
     quality_report: NotRequired[ArtifactReference]
     quality_report_html: NotRequired[ArtifactReference]

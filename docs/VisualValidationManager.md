@@ -117,7 +117,14 @@ Unity Linux Editor, WebGL Build Support와 Xvfb를 포함하며, 컨테이너에
 - `validation/visual_target_source_*.png`: `run_node_llm`이 만든 검증 전용 원본
 - `validation/visual/target.png`: 목표 화면
 - `validation/visual/initial.png`: VLM 수정 전 최초 Unity 실제 캡처
-- `validation/visual/vlm_round_01.png`, `vlm_round_02.png`: 1·2차 VLM 수정 후 재캡처
+- `validation/visual/vlm_round_01.png`: 1차 VLM 수정 후 재캡처
+- `validation/visual/vlm_round_02.png`: 2차 VLM 수정 후 재캡처
+- `validation/visual/vlm_round_03.png`: 3차 VLM 수정 후 최종 재캡처
+
+`MAINFLOW_VISUAL_VALIDATION_ATTEMPTS=3`은 최초 캡처를 제외한 수정 횟수다. 따라서 최대
+실행에서는 최초·1차·2차·3차의 화면 4장과 각 화면의 VLM 체크리스트 결과가 남는다. 실험처럼
+중간 통과 여부와 관계없이 모든 화면을 기록해야 할 때는
+`MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS=1`을 사용한다.
 
 비활성 실행도 `visual_validation_result.json`에 `mode=disabled`, `status=skipped`를 남긴다.
 
