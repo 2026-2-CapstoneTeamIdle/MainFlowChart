@@ -176,6 +176,10 @@ Gemini CLI는 Docker의 동적 localhost callback을 호스트 브라우저에 �
 3. Google이 표시한 인증 코드를 LocalWeb 입력칸에 넣고 `코드 전송`을 누른다.
 4. 인증 캐시는 `main-flow-chart-gemini-auth` Volume의 `/home/mainflow/.gemini`에 저장된다.
 
+`로그인 캐시 있음`은 OAuth 파일이 저장되었다는 뜻이며, 계정 인증이 현재도 유효하다는
+판정은 아니다. 인증이 취소되었거나 CLI 실행 시 만료 오류가 나오면 웹에서 로그아웃한 뒤
+다시 로그인한다.
+
 Gemini API Key를 저장하는 기존 `API 인증 정보`와 Google 계정 로그인은 다른
 인증 경로다. CLI 로그인 프로세스에는 주변 `GEMINI_API_KEY`를 전달하지 않아
 선택한 인증 방식이 암묵적으로 바뀌지 않게 한다.

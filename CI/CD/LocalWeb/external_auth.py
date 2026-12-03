@@ -204,16 +204,23 @@ class GeminiAuthManager:
                 _command_message(version, "Gemini CLI를 실행하지 못했습니다.")
             )
 
-        authenticated = self._credentials_exist()
-        phase = "authenticated" if authenticated else ("failed" if last_error else "signed_out")
-        message = (
-            "Gemini Google 로그인 캐시가 확인되었습니다."
-            if authenticated
-            else (last_error or "Gemini를 사용하려면 Google 로그인이 필요합니다.")
-        )
+        cached = self._credentials_exist()
+        invalid_cache = (self._config_directory / "oauth_creds.json").is_file() and not cached
+        if cached:
+            phase = "cached"
+            message = "Gemini 로그인 캐시가 있습니다. 실제 인증은 Gemini 실행 시 확인됩니다."
+        elif invalid_cache:
+            phase = "invalid_cache"
+            message = "Gemini 로그인 캐시가 손상되었습니다. 로그아웃으로 캐시를 지운 뒤 다시 로그인하세요."
+        elif last_error:
+            phase = "failed"
+            message = last_error
+        else:
+            phase = "signed_out"
+            message = "Gemini를 사용하려면 Google 로그인이 필요합니다."
         return {
             "installed": True,
-            "authenticated": authenticated,
+            "authenticated": False,
             "phase": phase,
             "version": _command_message(version, "Gemini CLI"),
             "message": message,
@@ -224,7 +231,7 @@ class GeminiAuthManager:
 
     def start_login(self) -> dict[str, Any]:
         current = self.snapshot()
-        if current["authenticated"] or current["phase"] == "pending":
+        if current["phase"] in {"cached", "invalid_cache", "pending"}:
             return current
         if not self._executable:
             raise FileNotFoundError("Gemini CLI가 설치되어 있지 않습니다.")
@@ -292,9 +299,11 @@ class GeminiAuthManager:
     def _credentials_exist(self) -> bool:
         credentials = self._config_directory / "oauth_creds.json"
         try:
-            return credentials.is_file() and credentials.stat().st_size > 2
-        except OSError:
+            payload = json.loads(credentials.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
             return False
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        return isinstance(token, str) and bool(token.strip())
 
     def _prepare_oauth_settings(self) -> None:
         self._config_directory.mkdir(parents=True, exist_ok=True, mode=0o700)

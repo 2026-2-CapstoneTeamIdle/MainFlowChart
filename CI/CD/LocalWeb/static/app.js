@@ -606,22 +606,23 @@ const externalAuthViews = {
 function renderExternalAuth(provider, payload) {
   const view = externalAuthViews[provider];
   const labels = {
-    authenticated: "로그인 완료", pending: "로그인 대기", signed_out: "로그인 필요",
+    authenticated: "로그인 완료", cached: "로그인 캐시 있음", invalid_cache: "캐시 오류", pending: "로그인 대기", signed_out: "로그인 필요",
     failed: "로그인 실패", unavailable: "CLI 없음",
   };
   const authenticated = Boolean(payload.authenticated);
+  const cached = provider === "gemini" && ["cached", "invalid_cache"].includes(payload.phase);
   if (provider === "claude") claudeAuthenticated = authenticated;
   else geminiAuthenticated = authenticated;
   view.state.textContent = labels[payload.phase] || "확인 필요";
-  view.state.className = `phase-badge${authenticated ? " phase-badge--ready" : (["failed", "unavailable"].includes(payload.phase) ? " phase-badge--error" : "")}`;
+  view.state.className = `phase-badge${authenticated ? " phase-badge--ready" : (["failed", "invalid_cache", "unavailable"].includes(payload.phase) ? " phase-badge--error" : "")}`;
   view.message.textContent = payload.version ? `${payload.message} · ${payload.version}` : payload.message;
   const pending = payload.phase === "pending";
-  view.login.disabled = !payload.installed || pending || authenticated;
+  view.login.disabled = !payload.installed || pending || authenticated || cached;
   view.login.textContent = authenticated
     ? "로그인 완료"
-    : (pending ? "로그인 완료 대기 중…" : (provider === "gemini" ? "Google로 로그인" : "브라우저로 로그인"));
-  view.logout.hidden = !authenticated;
-  view.logout.disabled = !authenticated;
+    : (cached ? (payload.phase === "invalid_cache" ? "캐시 초기화 필요" : "캐시 저장됨") : (pending ? "로그인 완료 대기 중…" : (provider === "gemini" ? "Google로 로그인" : "브라우저로 로그인")));
+  view.logout.hidden = !authenticated && !cached;
+  view.logout.disabled = !authenticated && !cached;
   view.link.classList.toggle("is-hidden", !payload.auth_url);
   if (payload.auth_url) view.link.href = payload.auth_url;
   else view.link.removeAttribute("href");

@@ -54,18 +54,38 @@ class ClaudeAuthManagerTests(unittest.TestCase):
 
 
 class GeminiAuthManagerTests(unittest.TestCase):
-    def test_oauth_cache_is_reported_without_reading_its_contents(self) -> None:
+    def test_oauth_cache_is_not_reported_as_verified_authentication(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory)
-            (config / "oauth_creds.json").write_text('{"access_token":"secret"}', encoding="utf-8")
+            (config / "oauth_creds.json").write_text(
+                '{"access_token":"secret"}',
+                encoding="utf-8",
+            )
             version = subprocess.CompletedProcess(["gemini", "--version"], 0, "0.55.1\n", "")
             manager = external_auth.GeminiAuthManager("gemini", config)
 
             with patch.object(external_auth, "_run", return_value=version):
                 snapshot = manager.snapshot()
 
-        self.assertTrue(snapshot["authenticated"])
+        self.assertFalse(snapshot["authenticated"])
+        self.assertEqual(snapshot["phase"], "cached")
         self.assertNotIn("secret", json.dumps(snapshot))
+
+    def test_malformed_oauth_cache_is_not_reported_as_cached(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            credentials = config / "oauth_creds.json"
+            version = subprocess.CompletedProcess(["gemini", "--version"], 0, "0.55.1\n", "")
+            manager = external_auth.GeminiAuthManager("gemini", config)
+
+            with patch.object(external_auth, "_run", return_value=version):
+                for invalid_cache in ('{"access_token":"secret"', '{"unrelated":"value"}'):
+                    credentials.write_text(invalid_cache, encoding="utf-8")
+                    snapshot = manager.snapshot()
+                    self.assertFalse(snapshot["authenticated"])
+                    self.assertEqual(snapshot["phase"], "invalid_cache")
+                    self.assertEqual(manager.logout()["phase"], "signed_out")
+                    self.assertFalse(credentials.exists())
 
     def test_oauth_settings_preserve_unrelated_configuration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
