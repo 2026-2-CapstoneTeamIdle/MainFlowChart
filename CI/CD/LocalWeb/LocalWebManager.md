@@ -359,6 +359,24 @@ Codex 모델과 추론 수준으로 읽기 전용 JSON 분석을 수행한다. �
 해당 API 키가 필요하다. 두 분석 단계의 결과와 실패 요청 수는 프로젝트의
 `data/condition_feature_analysis.json`과 `data/genre_feature_enrichment.json`에 기록된다.
 
+### 일반 Generate에서 시각 검증 실행
+
+일반 `Generate`는 이미지·사운드 에셋을 생성하고 Unity에 적용한다. 시각 검증도 포함하려면
+Docker Compose 실행 전에 `MAINFLOW_VISUAL_VALIDATION=1`을 설정한다. 초기 캡처와
+1·2·3회차 캡처를 모두 남기는 실험에는 `MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS=1`도
+설정한다. 이 값은 합격 판정이 일찍 나와도 나머지 화면을 다시 캡처하며, 수정할 문제가
+없을 때는 파일을 강제로 변경하지 않는다.
+
+웹 설정에서 `게임 이미지 에셋`과 `검증용 목표 이미지`를 OpenAI의
+`gpt-image-2.5-sunburst`, `플레이 화면 비교(VLM)`를 `Codex CLI`의 `builder`로
+선택할 수 있다. 목표 이미지는 비교 전용이며 에셋 생성 백엔드와 별도로 호출된다.
+Codex CLI의 ChatGPT 로그인은 게임 제작과 VLM 판독에 사용한다. OpenAI Images API를
+호출하는 두 이미지 역할에는 별도로 등록한 `OPENAI_API_KEY`가 필요하다.
+
+캡처는 `workspace/{project_id}/validation/visual/target.png`, `initial.png`,
+`vlm_round_01.png`부터 `vlm_round_03.png`까지 저장된다. 화면 비교와 재검증 결과는
+같은 프로젝트의 `validation/visual_validation_result.json`에서 확인한다.
+
 ## 생성 파일
 
 ```text

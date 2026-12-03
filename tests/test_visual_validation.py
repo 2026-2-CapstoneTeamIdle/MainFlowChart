@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import base64
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -77,6 +78,71 @@ class _Repair:
 
 
 class VisualValidationTest(unittest.TestCase):
+    def test_codex_vlm_receives_both_images_without_local_provider(self) -> None:
+        ids = tuple(f"VC{index:02d}" for index in range(1, 14))
+        response = {
+            "status": "passed",
+            "score": 92,
+            "summary": "matches",
+            "results": [{"id": item, "s": "passed", "m": "visible"} for item in ids],
+            "findings": [],
+        }
+        response["results"][0]["s"] = "unverifiable"
+        settings = MagicMock(model="codex-vision-test")
+        runner = MagicMock()
+        runner.run.return_value.final_response = response
+        with (
+            patch.dict("os.environ", {"LLM_VISUAL_VALIDATION_PROVIDER": "codex_cli"}),
+            patch(
+                "game_pipeline.visual_validation.CodexHarnessSettings.from_environment",
+                return_value=settings,
+            ),
+            patch("game_pipeline.visual_validation.CodexCliRunner", return_value=runner),
+            patch("game_pipeline.visual_validation.create_llm_provider") as local_provider,
+        ):
+            review, model = VisualVLMReviewer().review(
+                target=b"target",
+                current=b"capture",
+                checklist="check",
+                checklist_ids=ids,
+                request={"genre": "뱀서류", "condition": "생존한다."},
+                inventory=[],
+            )
+        self.assertEqual(review["status"], "needs_revision")
+        self.assertEqual(model, "codex-vision-test")
+        self.assertEqual(len(runner.run.call_args.kwargs["image_paths"]), 2)
+        local_provider.assert_not_called()
+
+    def test_openai_target_uses_image_api_without_local_runner(self) -> None:
+        manager = MagicMock()
+        response = MagicMock()
+        response.data = [MagicMock(b64_json=base64.b64encode(b"target-png").decode())]
+        client = MagicMock()
+        client.images.generate.return_value = response
+        request = {
+            "image_style": "Pixel Art",
+            "mood_style": "Fantasy",
+            "genre": "뱀서류",
+            "viewpoint": "탑다운",
+            "condition": "적을 피한다.",
+        }
+        logic = {"features": []}
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "LLM_VISUAL_TARGET_IMAGE_PROVIDER": "openai",
+                    "LLM_VISUAL_TARGET_IMAGE_MODEL": "gpt-image-2.5-sunburst",
+                },
+            ),
+            patch("openai.OpenAI", return_value=client),
+            patch("mainflow.nodes.visual_validation.run_node_llm") as local_runner,
+        ):
+            content = RunNodeLLMVisualTargetGenerator(manager).generate(request, logic)
+        self.assertEqual(content, b"target-png")
+        self.assertEqual(client.images.generate.call_args.kwargs["model"], "gpt-image-2.5-sunburst")
+        local_runner.assert_not_called()
+
     def test_read_only_quality_report_can_run_without_target_comparison(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = ArtifactManager(directory)

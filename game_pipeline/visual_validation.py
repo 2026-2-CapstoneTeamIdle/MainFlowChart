@@ -18,10 +18,12 @@ from typing import Any, Protocol, cast
 
 from PIL import Image
 
+from game_pipeline.codex_cli import CodexCliRunner, CodexHarnessSettings
 from game_pipeline.feature_checklist_validation import (
     ChecklistResult,
     FeatureChecklistRepairAI,
     FeatureChecklistWorkflow,
+    RepairPlan,
 )
 from game_pipeline.unity_project_validator import UnityProjectValidator
 from mainflow.contracts import (
@@ -113,6 +115,52 @@ def _strict_json(text: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
+def _codex_visual_review_schema(checklist_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Constrain Codex image review to the compact visual checklist contract."""
+
+    return {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["passed", "needs_revision"]},
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "summary": {"type": "string"},
+            "results": {
+                "type": "array",
+                "minItems": len(checklist_ids),
+                "maxItems": len(checklist_ids),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "enum": list(checklist_ids)},
+                        "s": {"type": "string", "enum": ["passed", "failed", "unverifiable"]},
+                        "m": {"type": "string"},
+                    },
+                    "required": ["id", "s", "m"],
+                    "additionalProperties": False,
+                },
+            },
+            "findings": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "sev": {"type": "string", "enum": ["warning", "error"]},
+                        "id": {"type": "string", "enum": list(checklist_ids)},
+                        "problem": {"type": "string"},
+                        "fix": {"type": "string"},
+                        "files": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["sev", "id", "problem", "fix", "files"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["status", "score", "summary", "results", "findings"],
+        "additionalProperties": False,
+    }
+
+
 def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> list[dict[str, Any]]:
     """Turn untrusted VLM findings into bounded requests for the file repair layer."""
 
@@ -192,6 +240,15 @@ class VisualVLMReviewer:
         inventory: list[str],
     ) -> tuple[dict[str, Any], str]:
         provider_name = os.environ.get(VISUAL_PROVIDER_ENV, "local")
+        if provider_name.strip().lower() == "codex_cli":
+            return self._review_with_codex(
+                target=target,
+                current=current,
+                checklist=checklist,
+                checklist_ids=checklist_ids,
+                request=request,
+                inventory=inventory,
+            )
         if provider_name.strip().lower() in {"vast", "vastai", "vast.ai", "vllm"}:
             from VastAI.settings import load_vastai_settings
 
@@ -280,6 +337,58 @@ class VisualVLMReviewer:
             f"Visual review returned an invalid checklist after {response_attempts} attempts: "
             f"{last_error}"
         )
+
+    def _review_with_codex(
+        self,
+        *,
+        target: bytes,
+        current: bytes,
+        checklist: str,
+        checklist_ids: tuple[str, ...],
+        request: ParsedRequest,
+        inventory: list[str],
+    ) -> tuple[dict[str, Any], str]:
+        from dataclasses import replace
+
+        settings = CodexHarnessSettings.from_environment()
+        selected_model = os.environ.get(VISUAL_MODEL_ENV, "").strip()
+        if selected_model and selected_model != "builder":
+            settings = replace(settings, model=selected_model)
+        with tempfile.TemporaryDirectory(prefix="mainflow-codex-vlm-") as directory:
+            root = Path(directory)
+            target_path = root / "target.png"
+            current_path = root / "current.png"
+            target_path.write_bytes(target)
+            current_path.write_bytes(current)
+            result = CodexCliRunner(settings).run(
+                project_root=root,
+                prompt=(
+                    "You are a strict 2D game visual QA lead. The attached images are "
+                    "ordered: target first, current Unity capture second. Judge only visible "
+                    "evidence. Return exactly the requested JSON object.\n\n"
+                    + self._prompt(checklist, checklist_ids, request, inventory)
+                ),
+                schema=_codex_visual_review_schema(checklist_ids),
+                audit_directory=root / "audit",
+                sandbox="read-only",
+                timeout_seconds=int(os.environ.get("LLM_TIMEOUT_SECONDS", "600")),
+                image_paths=(target_path, current_path),
+            )
+            payload = self._normalize(result.final_response)
+            if payload.get("status") == "passed":
+                results = payload.get("checklist_results", [])
+                findings = payload.get("findings", [])
+                if (
+                    float(payload.get("score", 0)) < 80
+                    or any(item.get("severity") == "error" for item in findings)
+                    or any(
+                        item.get("criterion_id") in REQUIRED_VISUAL_IDS
+                        and item.get("status") != "passed"
+                        for item in results
+                    )
+                ):
+                    payload["status"] = "needs_revision"
+            return self._validate(payload, checklist_ids), settings.model or "account-default"
 
     @staticmethod
     def _complete_missing_results(
@@ -763,14 +872,16 @@ class VisualValidationWorkflow:
                     "visual_validation",
                 )
             )
-        repair_ai = self.repair_factory()
-        plan = repair_ai.repair(
-            project_root,
-            failures,
+        repair_context = (
             f"{VISUAL_REPAIR_POLICY}\n\nSTRUCTURED_REPAIR_DIRECTIVES:\n"
             f"{json.dumps(repair_directives, ensure_ascii=False)}\n\nVISUAL_REVIEW:\n"
-            f"{json.dumps(review, ensure_ascii=False)}",
+            f"{json.dumps(review, ensure_ascii=False)}"
         )
+        if os.environ.get(VISUAL_PROVIDER_ENV, "").strip().lower() == "codex_cli":
+            plan = self._repair_with_codex(project_root, repair_context, snapshots)
+        else:
+            repair_ai = self.repair_factory()
+            plan = repair_ai.repair(project_root, failures, repair_context)
         validation = self._hard_validation(
             project_root,
             workspace_root,
@@ -790,6 +901,100 @@ class VisualValidationWorkflow:
             compile_passed=validation.compile_passed,
             feature_checklist_passed=validation.feature_checklist_passed,
             log=validation.log,
+        )
+
+    @staticmethod
+    def _repair_with_codex(
+        project_root: Path,
+        repair_context: str,
+        snapshots: dict[str, str],
+    ) -> RepairPlan:
+        protected_roots = [
+            project_root / "Assets" / "Tests",
+            project_root / "Packages",
+            project_root / "ProjectSettings",
+        ]
+        protected_paths = {
+            path.relative_to(project_root).as_posix(): path.read_bytes()
+            for directory in protected_roots
+            if directory.is_dir()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+        smoke_validator = project_root / "Assets/GameTemplate/Editor/RuntimeSmokeValidator.cs"
+        if smoke_validator.is_file():
+            protected_paths[smoke_validator.relative_to(project_root).as_posix()] = (
+                smoke_validator.read_bytes()
+            )
+        schema = {
+            "type": "object",
+            "properties": {
+                "rationale": {"type": "string"},
+                "required_changes": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["rationale", "required_changes"],
+            "additionalProperties": False,
+        }
+        settings = CodexHarnessSettings.from_environment()
+        with tempfile.TemporaryDirectory(prefix="mainflow-visual-repair-") as directory:
+            result = CodexCliRunner(settings).run(
+                project_root=project_root,
+                prompt=(
+                    "Fix the visible Unity presentation problems in existing project files. "
+                    "Do not change gameplay behavior, tests, Packages, or ProjectSettings. "
+                    "Only edit existing files listed in the inventory below. "
+                    "Return a concise JSON summary.\n\n"
+                    f"INVENTORY: {json.dumps(list(snapshots), ensure_ascii=False)}\n\n"
+                    + repair_context
+                ),
+                schema=schema,
+                audit_directory=Path(directory),
+                timeout_seconds=int(os.environ.get("LLM_TIMEOUT_SECONDS", "600")),
+            )
+        changed = tuple(
+            path
+            for path, previous in snapshots.items()
+            if (project_root / path).is_file()
+            and (project_root / path).read_text(encoding="utf-8") != previous
+        )
+        protected_after = {
+            path.relative_to(project_root).as_posix(): path.read_bytes()
+            for directory in protected_roots
+            if directory.is_dir()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+        if smoke_validator.is_file():
+            protected_after[smoke_validator.relative_to(project_root).as_posix()] = (
+                smoke_validator.read_bytes()
+            )
+        protected_changes = {
+            path
+            for path in protected_paths.keys() | protected_after.keys()
+            if protected_paths.get(path) != protected_after.get(path)
+        }
+        unexpected_files = set(VisualValidationWorkflow._inventory(project_root)) - set(snapshots)
+        if protected_changes or unexpected_files:
+            for path in changed:
+                (project_root / path).write_text(snapshots[path], encoding="utf-8")
+            for path in protected_changes:
+                target = project_root / path
+                original = protected_paths.get(path)
+                if original is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(original)
+            for path in unexpected_files:
+                (project_root / path).unlink(missing_ok=True)
+            raise RuntimeError(
+                "Codex visual repair changed protected or new project files: "
+                f"{sorted(protected_changes | unexpected_files)}"
+            )
+        return RepairPlan(
+            changed,
+            str(result.final_response["rationale"]),
+            tuple(str(item) for item in result.final_response["required_changes"]),
         )
 
     def _hard_validation(

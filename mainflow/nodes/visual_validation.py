@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 from pathlib import Path
 from typing import cast
@@ -55,6 +56,20 @@ VISUAL_TARGET_STEPS_ENV = "MAINFLOW_VISUAL_TARGET_STEPS"
 DEFAULT_VISUAL_TARGET_AI = "sd_turbo"
 DEFAULT_VISUAL_TARGET_SIZE = "512x288"
 DEFAULT_VISUAL_TARGET_STEPS = 2
+VISUAL_CAPTURE_TIMEOUT_ENV = "MAINFLOW_VISUAL_CAPTURE_TIMEOUT_SECONDS"
+DEFAULT_VISUAL_CAPTURE_TIMEOUT_SECONDS = 900
+
+
+def _visual_capture_timeout_seconds() -> int:
+    timeout = int(
+        os.environ.get(
+            VISUAL_CAPTURE_TIMEOUT_ENV,
+            str(DEFAULT_VISUAL_CAPTURE_TIMEOUT_SECONDS),
+        )
+    )
+    if timeout < 1:
+        raise ValueError(f"{VISUAL_CAPTURE_TIMEOUT_ENV} must be positive")
+    return timeout
 
 
 class RunNodeLLMVisualTargetGenerator:
@@ -66,11 +81,28 @@ class RunNodeLLMVisualTargetGenerator:
     def generate(self, request: ParsedRequest, logic: LogicAnalysis) -> bytes:
         prompt = build_visual_target_prompt(request, logic)
         named_ai = os.environ.get(VISUAL_TARGET_AI_ENV, DEFAULT_VISUAL_TARGET_AI).strip()
+        provider = os.environ.get(VISUAL_TARGET_PROVIDER_ENV, "local").strip().lower()
+        if provider == "openai":
+            model = os.environ.get(VISUAL_TARGET_MODEL_ENV, "gpt-image-2.5-sunburst")
+            from openai import OpenAI
+
+            response = OpenAI().images.generate(
+                model=model,
+                prompt=(
+                    "Create one comparison-only gameplay reference image. "
+                    "Do not create reusable sprites or textures. " + prompt
+                ),
+                size="1536x1024",
+                quality="medium",
+            )
+            if not response.data or not response.data[0].b64_json:
+                raise RuntimeError("OpenAI visual target returned no image data")
+            return base64.b64decode(response.data[0].b64_json, validate=True)
         model_arguments = (
             {"ai": named_ai}
             if named_ai
             else {
-                "provider": os.environ.get(VISUAL_TARGET_PROVIDER_ENV, "local"),
+                "provider": provider,
                 "model": os.environ.get(VISUAL_TARGET_MODEL_ENV, "sd-turbo"),
             }
         )
@@ -191,6 +223,7 @@ def visual_validation_node(
             source_docs=repository_root / "docs",
             attempts=visual_attempt_limit(),
             target_generator=RunNodeLLMVisualTargetGenerator(manager),
+            capture=UnityVisualCapture(editor, _visual_capture_timeout_seconds()),
             force_all_rounds=visual_force_rounds_enabled(),
         ).run(
             project_root=project_root,
@@ -399,7 +432,7 @@ def _audit_applied_ui(
             raise RuntimeError("Matching graphical Unity Editor is unavailable")
         capture = UnityVisualCapture(
             editor,
-            int(os.environ.get("MAINFLOW_UNITY_VALIDATION_TIMEOUT_SECONDS", "300")),
+            _visual_capture_timeout_seconds(),
         )
         screenshot, _ = capture.capture(project_root)
         screenshot_reference = manager.write_bytes(

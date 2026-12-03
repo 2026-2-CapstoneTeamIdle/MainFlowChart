@@ -1410,18 +1410,19 @@ def test_web_ui_keeps_feature_cards_and_exposes_reject_feedback() -> None:
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected_flag"),
+    ("mode", "visual_enabled", "expected_flag"),
     [
-        ("generate", "--skip-visual-validation"),
-        ("test-generate", "--game-test"),
-        ("fast-track", "--fast-track"),
+        ("generate", False, "--skip-visual-validation"),
+        ("generate", True, "--visual-validation"),
+        ("test-generate", False, "--game-test"),
+        ("fast-track", False, "--fast-track"),
     ],
 )
 def test_web_generation_only_skips_optional_vlm(
-    tmp_path: Path, mode: str, expected_flag: str
+    tmp_path: Path, mode: str, visual_enabled: bool, expected_flag: str
 ) -> None:
     service = _load_service_module()
-    job_root = tmp_path / mode
+    job_root = tmp_path / f"{mode}-{visual_enabled}"
     job_root.mkdir()
     (job_root / "feature_preview.json").write_text(
         json.dumps({"logic_analysis_path": str(job_root / "approved.json")}), encoding="utf-8"
@@ -1439,7 +1440,9 @@ def test_web_generation_only_skips_optional_vlm(
     )
     manager = object.__new__(service.WorkflowJobManager)
     manager.settings = Mock()
-    manager.settings.process_environment.return_value = {}
+    manager.settings.process_environment.return_value = {
+        "MAINFLOW_VISUAL_VALIDATION": "1" if visual_enabled else "0"
+    }
 
     with (
         patch.object(manager, "_stream_process", return_value=1) as stream,
@@ -1453,8 +1456,9 @@ def test_web_generation_only_skips_optional_vlm(
     assert environment["MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS"] == "40"
     assert expected_flag in command
     assert ("--game-test" in command) == (mode == "test-generate")
-    assert ("--skip-visual-validation" in command) == (mode == "generate")
     assert ("--fast-track" in command) == (mode == "fast-track")
+    assert ("--visual-validation" in command) == (mode == "generate" and visual_enabled)
+    assert ("--skip-visual-validation" in command) == (mode == "generate" and not visual_enabled)
 
 
 def test_web_generation_request_checklist_count_choices() -> None:

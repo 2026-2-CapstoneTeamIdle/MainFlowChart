@@ -186,7 +186,7 @@ MODEL_ROLES: dict[str, ModelRole] = {
         "목표 이미지와 Unity 캡처를 비교합니다.",
         "LLM_VISUAL_VALIDATION_PROVIDER",
         "LLM_VISUAL_VALIDATION_MODEL",
-        providers=("local", "openai", "vastai"),
+        providers=("codex_cli", "local", "openai", "vastai"),
         local_models=LOCAL_VISION_MODELS,
         default_model="qwen3-vl-4b-instruct-q4-k-m",
     ),
@@ -195,7 +195,7 @@ MODEL_ROLES: dict[str, ModelRole] = {
         "게임 에셋 백엔드와 별개인 비교 전용 목표 이미지를 생성합니다.",
         "LLM_VISUAL_TARGET_IMAGE_PROVIDER",
         "LLM_VISUAL_TARGET_IMAGE_MODEL",
-        providers=("local", "vastai"),
+        providers=("openai", "local", "vastai"),
         local_models=LOCAL_IMAGE_MODELS,
         default_model="sd-turbo",
     ),
@@ -1629,6 +1629,14 @@ class WorkflowJobManager:
             command.append("--fast-track")
         elif job.mode == "test-generate":
             command.append("--game-test")
+        elif environment.get("MAINFLOW_VISUAL_VALIDATION", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+            "enabled",
+        }:
+            command.append("--visual-validation")
         else:
             command.append("--skip-visual-validation")
         return_code = self._stream_process(job, command, environment)
