@@ -387,7 +387,7 @@ class VisualQualityReviewer:
         captures: list[VisualQualityCaptureFrame],
         request: ParsedRequest,
     ) -> tuple[dict[str, Any], str, str]:
-        provider_name = os.environ.get(VISUAL_QUALITY_PROVIDER_ENV, "local").strip().lower()
+        provider_name = os.environ.get(VISUAL_QUALITY_PROVIDER_ENV, "codex_cli").strip().lower()
         if provider_name in {"codex", "codex_cli", "codex-cli"}:
             return self._review_with_codex(captures=captures, request=request)
         settings = self._settings()

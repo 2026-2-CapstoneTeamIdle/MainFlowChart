@@ -5,6 +5,13 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from mainflow.contracts import WorkflowState
+from mainflow.nodes.optional_generation import (
+    compile_without_feature_checks,
+    skip_image_generation,
+    skip_image_validation,
+    skip_sound_generation,
+    skip_sound_validation,
+)
 from mainflow.nodes import (
     analysis_node,
     apply_assets_to_game_node,
@@ -182,6 +189,55 @@ def build_fast_track_graph():
     graph.add_edge("generate_sound", "validate_sound")
     graph.add_edge(["validate_image", "validate_sound"], "apply_assets_to_game")
     graph.add_edge("apply_assets_to_game", END)
+    return graph.compile()
+
+
+def build_configurable_graph(*, image: bool, sound: bool, feature_validation: bool):
+    """Keep the normal stages while allowing each asset and feature gate to be omitted."""
+    graph = StateGraph(WorkflowState)
+
+    def add_node(name, node):
+        graph.add_node(name, bind_mcp_tools(name, node))
+
+    for name, node in (
+        ("user_input", user_input_node),
+        ("parse_input", parse_input_node),
+        ("analysis", analysis_node),
+        ("logic_analysis", logic_analysis_node),
+        ("design_game_logic", design_game_logic_node),
+        (
+            "validate_game",
+            validate_game_node if feature_validation else compile_without_feature_checks,
+        ),
+        ("generate_image", generate_image_node if image else skip_image_generation),
+        ("generate_sound", generate_sound_node if sound else skip_sound_generation),
+        ("validate_image", validate_image_node if image else skip_image_validation),
+        ("validate_sound", validate_sound_node if sound else skip_sound_validation),
+        ("apply_assets_to_game", apply_assets_to_game_node),
+        ("visual_validation", visual_validation_node),
+    ):
+        add_node(name, node)
+
+    graph.add_edge(START, "user_input")
+    graph.add_edge("user_input", "parse_input")
+    graph.add_edge("parse_input", "analysis")
+    graph.add_edge("analysis", "logic_analysis")
+    graph.add_edge("logic_analysis", "design_game_logic")
+    graph.add_edge("design_game_logic", "validate_game")
+    graph.add_edge("validate_game", "generate_image")
+    graph.add_edge("validate_game", "generate_sound")
+    graph.add_edge("generate_image", "validate_image")
+    graph.add_edge("generate_sound", "validate_sound")
+    graph.add_edge(["validate_image", "validate_sound"], "apply_assets_to_game")
+    graph.add_edge("apply_assets_to_game", "visual_validation")
+    if image and sound and feature_validation:
+        add_node("final_validation", final_validation_node)
+        add_node("game_quality_validator", game_quality_validator_node)
+        graph.add_edge("visual_validation", "final_validation")
+        graph.add_edge("final_validation", "game_quality_validator")
+        graph.add_edge("game_quality_validator", END)
+    else:
+        graph.add_edge("visual_validation", END)
     return graph.compile()
 
 

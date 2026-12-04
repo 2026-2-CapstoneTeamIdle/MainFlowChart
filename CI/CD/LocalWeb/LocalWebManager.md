@@ -1,6 +1,6 @@
 # Local Web Manager
 
-버전: **1.6.0**
+버전: **1.7.0**
 
 `CI/CD/LocalWeb`은 MainFlowChart를 `http://127.0.0.1:8000`에서 설정하고 실행하는 로컬
 전용 웹 서비스다. 메인 LangGraph의 Edge는 바꾸지 않으며, 웹 계층이 Feature 승인 단계를
@@ -19,7 +19,7 @@
 - OpenAI, Gemini, Vast.ai, ElevenLabs API 키의 서버 전용 저장
 - 실제 게임 이미지 에셋 백엔드(Placeholder/LocalAI/OpenAI)와 사운드 백엔드
   (Procedural/ElevenLabs) 선택
-- 전체 **Generate**와 에셋 제외 **test-Generate**
+- 단일 **Generate** 버튼과 독립적인 이미지·사운드·기능·시각 검증 옵션
 - Condition → Feature 분석 결과 확인
 - Confirm 시 표시된 Feature를 고정하고 카드 기반 작업 화면으로 생성 계속
 - Confirm 직후 각 Feature의 30항목 Checklist를 먼저 작성·저장한 후 게임 구현 시작.
@@ -40,15 +40,28 @@
 - Preview 빌드 실패/중단 상태를 게임 생성 결과와 분리하고 화면에서 재시도
 - 검증 실패 작업도 Unity 프로젝트가 생성되었다면 진단용 WebGL Preview 수동 빌드·실행
 
-## Generate 모드 차이
+## Generate 옵션
 
-| 버튼 | 실행 범위 |
-|---|---|
-| Generate | 게임, 이미지, 사운드 생성·검증·적용과 최종 검증. VLM 시각 비교는 현재 비활성화되어 실패 조건에서 제외 |
-| test-Generate | `--game-test`: 이미지·사운드 생성/검증/적용 제외, 모듈 합성 → 컴파일 → Feature Checklist → Visual Checklist |
+Generate 옆 톱니바퀴에서 네 옵션을 독립적으로 설정한다. 기본값은 모두 켜짐이다.
 
-두 모드 모두 먼저 `user_input → parse_input → analysis → logic_analysis`를 실행한다. 화면에
-Feature가 표시된 뒤 사용자가 Confirm해야 나머지 단계가 시작된다.
+| 옵션 | 켜짐 | 꺼짐 |
+|---|---|---|
+| 이미지 | 생성·검증·Unity 적용 | 이미지 생성·검증·적용 생략 |
+| 사운드 | 생성·검증·Unity 적용 | 사운드 생성·검증·적용 생략 |
+| 기능 검증 | Unity Test Framework 동적 Checklist 검증·수정 | 기능 검증 생략, Unity 컴파일은 확인 |
+| 시각 검증 | 목표 화면·Unity 캡처 VLM 비교·수정 | 목표 이미지·화면 캡처·VLM 비교 생략 |
+
+기능 검증 수정 횟수는 0~10회, 시각 검증 수정 횟수는 1~3회로 설정한다. 수정 횟수는 최초
+검사를 제외한다. 모든 조합에서 Feature 승인 직후 저장한 Checklist를 최초 게임 구현 입력으로
+전달한다. 모두 켜면 이전 Generate, 이미지·사운드를 끄면 이전 test-Generate, 기능·시각 검증을
+끄면 이전 Fast Track에 해당한다. 기능 검증을 끈 결과는 검증된 게임으로 표시하지 않는다.
+기존 CLI의 `--game-test`, `--fast-track`은 이전 실행과의 호환을 위해 유지한다.
+
+모든 옵션에서 먼저 `user_input → parse_input → analysis → logic_analysis`를 실행한다. 화면에
+Feature가 표시된 뒤 Confirm하면 Checklist를 작성하고 게임 구현을 시작한다. 이미지·사운드 중
+하나만 끄는 조합도 지원한다. 선택하지 않은 단계의 JSON 결과에는 생략 표시를 남긴다.
+새 Generate는 Checklist를 최초 코드 구현 입력으로 읽는 Codex CLI 또는 Claude Code 제작기를
+사용한다. 기존 `pipeline` 제작기는 이전 CLI/API 실행 경로에서 유지한다.
 
 ## API 키 보안 경계
 
@@ -187,7 +200,7 @@ Gemini API Key를 저장하는 기존 `API 인증 정보`와 Google 계정 로�
 ### Unity 로그인과 라이선스 활성화
 
 LocalWeb Docker는 Unity Editor를 포함하지만 계정 로그인과 Editor 라이선스는 별도다.
-`Generate` 또는 `test-Generate`를 누르기 전에 웹의 `Unity Editor 라이선스 준비`에서
+`Generate`를 누르기 전에 웹의 `Unity Editor 라이선스 준비`에서
 다음 순서로 진행한다.
 
 1. `Unity 로그인`을 누르고 표시된 Unity 인증 페이지를 연다.
@@ -330,7 +343,7 @@ WebGL Preview가 Docker 안에서 실행된다.
 5. API Provider를 선택했다면 `API 인증 정보`에 해당 키를 입력한다.
 6. `설정 저장`을 누른다.
 7. 이미지 스타일, 분위기, 장르, 시점, Condition을 입력한다.
-8. `Generate` 또는 `test-Generate`를 누른다.
+8. 필요하면 Generate 옆 톱니바퀴에서 옵션을 조정하고 `Generate`를 누른다.
 9. 로그에서 Condition 분석 진행을 확인한다.
 10. `조합 예정 Feature`에서 출처를 확인한다.
    - `사용자 요청`: Condition에서 직접 추출
@@ -361,8 +374,8 @@ Codex 모델과 추론 수준으로 읽기 전용 JSON 분석을 수행한다. �
 
 ### 일반 Generate에서 시각 검증 실행
 
-일반 `Generate`는 이미지·사운드 에셋을 생성하고 Unity에 적용한다. 시각 검증도 포함하려면
-Docker Compose 실행 전에 `MAINFLOW_VISUAL_VALIDATION=1`을 설정한다. 초기 캡처와
+일반 `Generate`는 네 옵션이 모두 켜져 있으며 시각 검증도 실행한다. 목표 이미지 제공자를
+웹 AI 설정의 `검증용 목표 이미지`에서 먼저 지정한다. 초기 캡처와
 1·2·3회차 캡처를 모두 남기는 실험에는 `MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS=1`도
 설정한다. 이 값은 합격 판정이 일찍 나와도 나머지 화면을 다시 캡처하며, 수정할 문제가
 없을 때는 파일을 강제로 변경하지 않는다.
@@ -370,6 +383,7 @@ Docker Compose 실행 전에 `MAINFLOW_VISUAL_VALIDATION=1`을 설정한다. 초
 웹 설정에서 `게임 이미지 에셋`과 `검증용 목표 이미지`를 OpenAI의
 `gpt-image-2.5-sunburst`, `플레이 화면 비교(VLM)`를 `Codex CLI`의 `builder`로
 선택할 수 있다. 목표 이미지는 비교 전용이며 에셋 생성 백엔드와 별도로 호출된다.
+새 설정의 VLM 판독 기본값은 `Codex CLI`/`builder`다. 기존에 저장한 사용자 모델 선택은 유지한다.
 Codex CLI의 ChatGPT 로그인은 게임 제작과 VLM 판독에 사용한다. OpenAI Images API를
 호출하는 두 이미지 역할에는 별도로 등록한 `OPENAI_API_KEY`가 필요하다.
 
@@ -438,7 +452,7 @@ OpenAPI 문서는 `http://127.0.0.1:8000/docs`에서 확인한다.
   파일과 로그는 Workspace에 남는다.
 - 동시에 여러 생성 작업을 실행할 수 있지만 LocalAI가 모델을 교체 서빙한다면 GPU 메모리와
   응답 시간이 크게 증가할 수 있다.
-- `test-Generate`의 Visual Checklist는 Unity 화면 캡처를 사용하므로 그래픽 렌더링 가능한
+- 이미지·사운드를 끄고 시각 검증을 켠 경우에도 Visual Checklist는 Unity 화면 캡처를 사용하므로 그래픽 렌더링 가능한
   Unity 실행 환경이 필요하다. Docker 구성은 이를 위해 Xvfb 가상 디스플레이를 자동 실행한다.
 - WebGL Preview 빌드 중에는 같은 Unity 프로젝트를 Editor로 열 수 없다. LocalWeb은 자동
   Editor 실행을 끄고 Preview가 끝난 뒤 `Unity Editor 열기` 버튼을 활성화한다.

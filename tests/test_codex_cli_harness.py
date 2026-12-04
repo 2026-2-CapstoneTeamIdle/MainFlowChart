@@ -628,6 +628,55 @@ def test_host_validation_pending_repair_runs_unity_before_acceptance(tmp_path: P
     assert source.read_text(encoding="utf-8") == "after"
 
 
+def test_compile_only_repair_reruns_compiler_without_feature_validation(tmp_path: Path) -> None:
+    project = tmp_path / "unity"
+    source = project / "Assets" / "Game.cs"
+    source.parent.mkdir(parents=True)
+    source.write_text("before", encoding="utf-8")
+    runner = MagicMock()
+
+    def edit_source(**_kwargs):
+        source.write_text("after", encoding="utf-8")
+        return MagicMock(final_response={**_completion(), "host_validation_pending": True})
+
+    runner.run.side_effect = edit_source
+    harness = CodexGameHarness(
+        _settings(tmp_path / "codex.exe"), audit_root=tmp_path / "audit", runner=runner
+    )
+    failed = UnityValidationOutcome(
+        checks=[{"criterion_id": "unity.source_compile", "passed": False, "message": "CS7036"}],
+        issues=[
+            {"code": "UNITY_SOURCE_COMPILATION_FAILED", "severity": "error", "message": "CS7036"}
+        ],
+        unity_log="Assets/Game.cs(1,1): error CS7036: missing argument",
+    )
+    passed = UnityValidationOutcome()
+    with (
+        patch("game_pipeline.codex_cli.harness.UnityProjectValidator") as validator,
+        patch(
+            "game_pipeline.codex_cli.harness._normalize_windows_project_permissions",
+            return_value={"status": "passed"},
+        ),
+        patch("game_pipeline.codex_cli.harness._require_normalized_permissions"),
+    ):
+        validator.return_value.compile_sources.return_value = passed
+        outcome, repairs, attempts = harness._run_validation_repair_loop(
+            project_root=project,
+            draft={"status": "generated"},  # type: ignore[arg-type]
+            request={"condition": "test"},  # type: ignore[arg-type]
+            phase="compile_only",
+            initial_outcome=failed,
+            max_repairs=1,
+            compile_only=True,
+        )
+    assert outcome.status == "passed"
+    assert len(repairs) == 1
+    assert len(attempts) == 2
+    validator.return_value.compile_sources.assert_called_once()
+    validator.return_value.validate.assert_not_called()
+    assert source.read_text(encoding="utf-8") == "after"
+
+
 def test_completed_repair_with_unavailable_formatter_reaches_host_validation(
     tmp_path: Path,
 ) -> None:

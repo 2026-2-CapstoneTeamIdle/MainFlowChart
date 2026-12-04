@@ -239,7 +239,7 @@ class VisualVLMReviewer:
         request: ParsedRequest,
         inventory: list[str],
     ) -> tuple[dict[str, Any], str]:
-        provider_name = os.environ.get(VISUAL_PROVIDER_ENV, "local")
+        provider_name = os.environ.get(VISUAL_PROVIDER_ENV, "codex_cli")
         if provider_name.strip().lower() == "codex_cli":
             return self._review_with_codex(
                 target=target,
@@ -671,6 +671,7 @@ class VisualValidationWorkflow:
             FeatureChecklistRepairAI.from_environment
         ),
         force_all_rounds: bool = False,
+        skip_feature_checks: bool = False,
     ) -> None:
         if not 1 <= attempts <= MAX_VISUAL_ATTEMPTS:
             raise ValueError("Visual validation attempts must be between 1 and 3")
@@ -684,6 +685,7 @@ class VisualValidationWorkflow:
         self.capture = capture or UnityVisualCapture(editor, timeout_seconds)
         self.repair_factory = repair_factory
         self.force_all_rounds = force_all_rounds
+        self.skip_feature_checks = skip_feature_checks
 
     def run(
         self,
@@ -719,7 +721,9 @@ class VisualValidationWorkflow:
             allow_failed_game=allow_failed_game,
         )
         if not initial.compile_passed or (
-            not initial.feature_checklist_passed and not allow_failed_game
+            not initial.feature_checklist_passed
+            and not allow_failed_game
+            and not self.skip_feature_checks
         ):
             return {
                 "report_version": "1.0.0",
@@ -890,7 +894,9 @@ class VisualValidationWorkflow:
             allow_failed_game=allow_failed_game,
         )
         if not validation.compile_passed or (
-            not validation.feature_checklist_passed and not allow_failed_game
+            not validation.feature_checklist_passed
+            and not allow_failed_game
+            and not self.skip_feature_checks
         ):
             for path in plan.target_files:
                 previous = snapshots.get(path)
@@ -1014,13 +1020,13 @@ class VisualValidationWorkflow:
         compile_outcome = validator.compile_sources(project_root)
         if compile_outcome.status != "passed":
             return VisualRepairOutcome([], False, False, compile_outcome.unity_log)
-        if allow_failed_game:
+        if allow_failed_game or self.skip_feature_checks:
             return VisualRepairOutcome(
                 [],
                 True,
                 False,
                 compile_outcome.unity_log
-                + "\nDiagnostic visual validation skipped repeated feature checks.",
+                + "\nVisual validation skipped feature checks by run option.",
             )
         checklist = FeatureChecklistWorkflow(
             unity_editor=self.editor,

@@ -50,9 +50,9 @@ uv run --locked python -m mainflow.run_flow `
 
 환경 변수 방식은 `MAINFLOW_VISUAL_VALIDATION=1`이며,
 `MAINFLOW_VISUAL_VALIDATION_ATTEMPTS`는 1~3만 허용한다.
-현재 LocalWeb의 Generate는 목표 이미지용 로컬 서버 없이도 완료할 수 있도록
-`--skip-visual-validation`으로 실행한다. 이때 결과는 `mode=disabled`,
-`status=skipped`로 기록되며 VLM 비교 부재만으로 최종 검증이 실패하지 않는다.
+LocalWeb의 새 Generate 옵션에서는 시각 검증이 기본으로 켜져 있다. 톱니바퀴에서 끄면
+`--skip-visual-validation`으로 실행하고 `mode=disabled`, `status=skipped`를 기록한다.
+VLM 판독 기본값은 `Codex CLI`이며, 목표 이미지 생성 제공자는 별도로 설정해야 한다.
 CLI에서 시각 비교를 사용하려면 `--visual-validation`을 명시한다.
 
 ### 이미지·사운드 없는 게임 테스트
@@ -73,8 +73,8 @@ uv run --locked python -m mainflow.run_flow `
 
 ## 모델과 검증 전용 목표 이미지 생성기
 
-- 기본 VLM API 이름: `qwen3-vl-4b-instruct-q4-k-m`
-- provider: `LLM_VISUAL_VALIDATION_PROVIDER=local`
+- 기본 VLM provider: `LLM_VISUAL_VALIDATION_PROVIDER=codex_cli` (로그인된 Codex CLI 사용)
+- LocalAI로 명시적으로 전환할 때의 기본 모델 이름: `qwen3-vl-4b-instruct-q4-k-m`
 - 출력 상한: `LLM_VISUAL_VALIDATION_MAX_TOKENS=768` (허용 범위 256~2048)
 - 응답 형식 재시도: `LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS=2` (허용 범위 1~3)
 - 교체: `LLM_VISUAL_VALIDATION_MODEL`과 provider를 바꾼다. 현재 이미지 content block은
@@ -183,7 +183,7 @@ uv run --locked python -m mainflow.run_visual_quality_report `
 환경 변수는 다음과 같다.
 
 - `MAINFLOW_VISUAL_QUALITY_REPORT=1`: 보고서 기능 활성화
-- `LLM_VISUAL_QUALITY_PROVIDER`: `local`, `openai`, `vastai`, `codex_cli`
+- `LLM_VISUAL_QUALITY_PROVIDER`: 기본 `codex_cli`; `local`, `openai`, `vastai`로 변경 가능
 - `LLM_VISUAL_QUALITY_MODEL`: 기본 `qwen3-vl-4b-instruct-q4-k-m`
 - `MAINFLOW_CODEX_VISUAL_QUALITY_MODEL`: `codex_cli` 전용 모델. 미지정 시
   `MAINFLOW_CODEX_MODEL`, 기본 `gpt-5.6-luna`를 사용

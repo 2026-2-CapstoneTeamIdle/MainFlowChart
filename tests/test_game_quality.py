@@ -198,6 +198,19 @@ class GameQualityTest(unittest.TestCase):
 
         self.assertEqual(classify_failure(locked)["target"], "infrastructure")
 
+    def test_classifies_unity_cache_database_permission_as_infrastructure(self) -> None:
+        denied = UnityValidationOutcome(
+            issues=[
+                {
+                    "code": "UNITY_SOURCE_COMPILATION_FAILED",
+                    "severity": "error",
+                    "message": "attempt to write a readonly database",
+                }
+            ],
+            unity_log="[CoreBusinessMetrics] Unable to lock db rows in cache",
+        )
+        self.assertEqual(classify_failure(denied)["target"], "infrastructure")
+
     def test_runtime_no_progress_bridges_gap_near_stopped_player(self) -> None:
         design = build_game_logic_design(normalize_game_spec("플랫포머"))
         platforms = sorted(

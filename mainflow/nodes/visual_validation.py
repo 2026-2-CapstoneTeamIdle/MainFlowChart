@@ -154,7 +154,11 @@ def visual_validation_node(
     manager = ArtifactManager()
     project_id = state["project_id"]
     allow_failed_game = False
-    ui_readability = _audit_applied_ui(manager, state)
+    ui_readability = (
+        None
+        if os.environ.get("MAINFLOW_SKIP_VISUAL_CAPTURE") == "1"
+        else _audit_applied_ui(manager, state)
+    )
 
     if not visual_validation_enabled():
         log("시각 검증 모드가 꺼져 있어 VLM 캡처/수정 단계를 건너뜁니다.")
@@ -225,6 +229,7 @@ def visual_validation_node(
             target_generator=RunNodeLLMVisualTargetGenerator(manager),
             capture=UnityVisualCapture(editor, _visual_capture_timeout_seconds()),
             force_all_rounds=visual_force_rounds_enabled(),
+            skip_feature_checks=os.environ.get("MAINFLOW_SKIP_FEATURE_CHECKLISTS") == "1",
         ).run(
             project_root=project_root,
             workspace_root=workspace_root,
@@ -376,7 +381,7 @@ def run_visual_quality_report(
             "scope": "diagnostic" if allow_failed_game else "validated_game",
             "run_id": run_id,
             "project_id": project_id,
-            "provider": os.environ.get("LLM_VISUAL_QUALITY_PROVIDER", "local"),
+            "provider": os.environ.get("LLM_VISUAL_QUALITY_PROVIDER", "codex_cli"),
             "model": os.environ.get(VISUAL_QUALITY_MODEL_ENV, DEFAULT_VISUAL_QUALITY_MODEL),
             "summary": f"{type(error).__name__}: {error}",
         }

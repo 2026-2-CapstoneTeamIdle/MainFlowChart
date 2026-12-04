@@ -576,7 +576,7 @@ def design_game_logic_node(
             ),
             evidence=lambda result: f"generated Unity project at {result.project_root}",
         )
-        if fast_track:
+        if fast_track or os.environ.get("MAINFLOW_IMPLEMENT_FROM_CHECKLIST") == "1":
             checklist_path = (
                 workspace_project_root
                 / "validation"
@@ -585,9 +585,7 @@ def design_game_logic_node(
                 / "checklist.json"
             )
             if not checklist_path.is_file():
-                raise ValueError(
-                    "Fast Track requires generated feature checklists before implementation"
-                )
+                raise ValueError("Game implementation requires generated feature checklists")
             checklist_destination = (
                 generation.project_root
                 / UnityProjectGenerator.DESIGN_DOCUMENT_ROOT
@@ -595,7 +593,7 @@ def design_game_logic_node(
             )
             checklist_destination.parent.mkdir(parents=True, exist_ok=True)
             checklist_destination.write_bytes(checklist_path.read_bytes())
-            log("Fast Track: 승인된 Feature Checklist를 Unity 구현 입력으로 전달합니다.")
+            log("승인된 Feature Checklist를 Unity 구현 입력으로 전달합니다.")
         if agent_harness_enabled:
             _synchronize_agent_asset_contracts(
                 generation.project_root, design, image_request, sound_request

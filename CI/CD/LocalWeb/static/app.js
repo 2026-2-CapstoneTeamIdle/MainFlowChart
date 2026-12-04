@@ -902,7 +902,7 @@ async function fileToPayload(file) {
   return { name: file.name, media_type: file.type, data_base64: btoa(binary) };
 }
 
-async function startJob(mode) {
+async function startJob() {
   if (!requestForm.reportValidity()) return;
   if (notificationSettingEnabled()) void prepareCompletionNotifications({ requestPermission: true });
   const form = new FormData(requestForm);
@@ -928,7 +928,15 @@ async function startJob(mode) {
   try {
     await saveModels({ quiet: true });
     const payload = {
-      mode,
+      mode: "generate",
+      options: {
+        image: document.querySelector("#option-image").checked,
+        sound: document.querySelector("#option-sound").checked,
+        feature_validation: document.querySelector("#option-feature-validation").checked,
+        feature_validation_retries: Number(document.querySelector("#option-feature-retries").value),
+        visual_validation: document.querySelector("#option-visual-validation").checked,
+        visual_repair_rounds: Number(document.querySelector("#option-visual-rounds").value),
+      },
       game_builder: form.get("game_builder"),
       agent_model: form.get("agent_model") || null,
       agent_reasoning_effort: form.get("agent_reasoning_effort") || null,
@@ -1187,11 +1195,20 @@ function renderResultSummary(job) {
   resultSummary.dataset.status = job.status === "completed" ? "success" : "failure";
   resultAgentName.textContent = job.game_builder === "claude_code" ? "Claude Code" : job.game_builder === "codex_cli" ? "Codex" : "겜만툴 Agent";
   if (job.status === "completed") {
-    const fastTrack = job.mode === "fast-track";
+    const options = job.generation_options;
+    const fastTrack = !options && job.mode === "fast-track";
+    const skipped = options ? [
+      !options.image && "이미지",
+      !options.sound && "사운드",
+      !options.feature_validation && "기능 검증",
+      !options.visual_validation && "시각 검증",
+    ].filter(Boolean) : [];
     resultSummaryTitle.textContent = fastTrack ? "Fast Track 초안이 생성됐습니다." : "게임 생성이 완료됐습니다.";
-    resultSummaryMessage.textContent = fastTrack
-      ? "체크리스트를 기준으로 Unity 프로젝트를 생성하고 에셋을 적용했습니다. Unity Test Framework와 게임 품질 검증은 실행하지 않았으므로 Editor에서 직접 확인해 주세요."
-      : "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
+    resultSummaryMessage.textContent = options
+      ? skipped.length ? `선택한 과정으로 Unity 프로젝트를 생성했습니다. 생략한 항목: ${skipped.join(", ")}.` : "Unity 프로젝트 생성과 모든 선택 검증을 마쳤습니다."
+      : fastTrack
+        ? "체크리스트를 기준으로 Unity 프로젝트를 생성하고 에셋을 적용했습니다. Unity Test Framework와 게임 품질 검증은 실행하지 않았으므로 Editor에서 직접 확인해 주세요."
+        : "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
     resultSummaryDetail.textContent = hasProject
       ? "바꾸고 싶은 부분이 있다면 아래 채팅으로 추가 요청을 보낼 수 있습니다."
       : "생성 결과와 세부 검증 내역은 위 작업 기록에서 확인할 수 있습니다.";
@@ -1418,7 +1435,7 @@ function renderFeatureWorkspace(job) {
   if (awaiting) workflowLabel = "승인 대기";
   else if (job.status === "analyzing_features") workflowLabel = "피드백 반영 중";
   else if (job.feature_validation_complete) {
-    workflowLabel = "기능 검증 완료";
+    workflowLabel = job.generation_options?.feature_validation === false ? "기능 검증 생략" : "기능 검증 완료";
     workflowClass += " phase-badge--ready";
   } else if (job.status === "failed") {
     workflowLabel = "기능 검증 실패";
@@ -1574,6 +1591,7 @@ function featureStatusLabel(status) {
     working: "작업 중",
     retrying: "수정 후 재검증 중",
     passed: "검증 성공",
+    skipped: "검증 생략",
     failed: "검증 실패",
   }[status] || "상태 확인 중";
 }
@@ -1585,6 +1603,7 @@ function checklistStatusLabel(status) {
     ready: "Checklist 작성 완료",
     retrying: "실패 항목 재검증 중",
     passed: "전체 Checklist 통과",
+    skipped: "Checklist 검증 생략",
     failed: "Checklist 검증 실패",
     not_generated: "동적 Checklist 없음",
   }[status] || "Checklist 상태 확인 중";
@@ -1692,8 +1711,7 @@ async function decide(action) {
 
 function setRunButtons(disabled) {
   document.querySelector("#generate-button").disabled = disabled;
-  document.querySelector("#test-generate-button").disabled = disabled;
-  document.querySelector("#fast-track-button").disabled = disabled;
+  document.querySelector("#generation-options-toggle").disabled = disabled;
 }
 
 function originLabel(origin) {
@@ -1776,9 +1794,17 @@ featureSearch.addEventListener("input", () => { if (currentJob) renderFeatureWor
 featureOriginFilter.addEventListener("change", () => { if (currentJob) renderFeatureWorkspace(currentJob); });
 requestForm.addEventListener("submit", (event) => event.preventDefault());
 document.querySelector("#save-models").addEventListener("click", () => saveModels().catch((error) => showToast(error.message, true)));
-document.querySelector("#generate-button").addEventListener("click", () => startJob("generate"));
-document.querySelector("#test-generate-button").addEventListener("click", () => startJob("test-generate"));
-document.querySelector("#fast-track-button").addEventListener("click", () => startJob("fast-track"));
+document.querySelector("#generate-button").addEventListener("click", startJob);
+document.querySelector("#generation-options-toggle").addEventListener("click", () => {
+  const panel = document.querySelector("#generation-options");
+  panel.hidden = !panel.hidden;
+  document.querySelector("#generation-options-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+});
+for (const [toggle, count] of [["#option-feature-validation", "#option-feature-retries"], ["#option-visual-validation", "#option-visual-rounds"]]) {
+  const input = document.querySelector(toggle);
+  const limit = document.querySelector(count);
+  input.addEventListener("change", () => { limit.disabled = !input.checked; });
+}
 document.querySelector("#close-generation-error").addEventListener("click", () => document.querySelector("#generation-error-dialog").close());
 document.querySelector("#confirm-button").addEventListener("click", () => decide("confirm"));
 document.querySelector("#reject-button").addEventListener("click", () => decide("reject"));
