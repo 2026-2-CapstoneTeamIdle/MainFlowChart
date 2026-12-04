@@ -12,6 +12,7 @@ from game_pipeline.game_quality_validator_ai import GameQualityValidatorAI
 from mainflow.ArtifactManager import ArtifactManager
 from mainflow.nodes.game_quality_validator import (
     _enforce_ui_readability,
+    _enforce_visual_quality_findings,
     _normalize_duration_limitation,
     _normalize_placeholder_visual_limitation,
     _repair_and_review_quality,
@@ -100,6 +101,39 @@ class QualityProvider:
 
 
 class GameQualityValidatorAITest(unittest.TestCase):
+    def test_vlm_quality_findings_are_escalated_to_file_repair_layer(self) -> None:
+        report = {"status": "passed", "findings": []}
+        quality = {
+            "status": "completed",
+            "captures": [
+                {
+                    "capture_id": "game_3s",
+                    "relative_path": "validation/visual_quality/run/captures/game_3s.png",
+                }
+            ],
+            "repair_directives": [
+                {
+                    "directive_id": "VQ01",
+                    "criterion_id": "UQ08",
+                    "category": "ui_text",
+                    "severity": "warning",
+                    "problem": "placeholder text remains",
+                    "required_change": "replace it with the intended Korean label",
+                    "evidence": ["game_3s"],
+                }
+            ],
+        }
+
+        result = _enforce_visual_quality_findings(report, quality)  # type: ignore[arg-type]
+
+        self.assertEqual(result["status"], "needs_revision")
+        self.assertEqual(result["findings"][0]["category"], "presentation")
+        self.assertIn("VLM visual repair VQ01", result["findings"][0]["message"])
+        self.assertEqual(
+            result["findings"][0]["evidence"],
+            ["validation/visual_quality/run/captures/game_3s.png"],
+        )
+
     def test_hud_capture_issue_cannot_be_overruled_by_passing_ai_review(self) -> None:
         report = {"status": "passed", "findings": []}
         visual = {

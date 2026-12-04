@@ -548,6 +548,7 @@ class CodexGameHarness:
         initial_outcome: UnityValidationOutcome,
         phase: str,
         max_repairs: int,
+        compile_only: bool = False,
     ) -> AgentPostValidationRepairResult:
         """Repair a project that failed in a downstream authoritative validation stage."""
 
@@ -567,6 +568,7 @@ class CodexGameHarness:
             phase=phase,
             initial_outcome=initial_outcome,
             max_repairs=max_repairs,
+            compile_only=compile_only,
         )
         return AgentPostValidationRepairResult(
             self.preflight,
@@ -768,6 +770,7 @@ Return the required structured report.
         phase: str,
         initial_outcome: UnityValidationOutcome | None = None,
         max_repairs: int | None = None,
+        compile_only: bool = False,
     ) -> tuple[
         UnityValidationOutcome,
         tuple[CodexCliResult, ...],
@@ -812,7 +815,13 @@ Return the required structured report.
             outcome = (
                 initial_outcome
                 if attempt == 0 and initial_outcome is not None
-                else validator.validate(project_root, draft, request, time_budget_seconds=remaining)
+                else (
+                    validator.compile_sources(project_root, timeout_seconds=remaining)
+                    if compile_only
+                    else validator.validate(
+                        project_root, draft, request, time_budget_seconds=remaining
+                    )
+                )
             )
             evidence = {
                 "attempt": attempt,
@@ -1790,10 +1799,11 @@ def _implementation_prompt(
     requirements = design.get("codex_harness_requirements", [])
     features = design.get("agent_harness_feature_requirements", [])
     checklist_instruction = (
-        "Fast Track: read Assets/GameTemplate/Generated/Design/feature_checklist.json before "
+        "Read Assets/GameTemplate/Generated/Design/feature_checklist.json before "
         "editing. Implement its observable criteria in the actual scene and gameplay code. "
-        "Unity Test Framework will not run in this mode, so report unverified work honestly.\n"
+        "Report any unfinished criteria honestly.\n"
         if os.environ.get("MAINFLOW_FAST_TRACK") == "1"
+        or os.environ.get("MAINFLOW_IMPLEMENT_FROM_CHECKLIST") == "1"
         else ""
     )
     return f"""Build the complete playable Unity game in the current project.

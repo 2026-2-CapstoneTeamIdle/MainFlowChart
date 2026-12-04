@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from mainflow.ArtifactManager import ArtifactManager
 from mainflow.contracts import GameGenre, ImageStyle, MoodStyle, Viewpoint, WorkflowState
 from mainflow.langgraph_game_flow_skeleton import (
+    build_configurable_graph,
     build_fast_track_graph,
     build_game_test_graph,
     build_graph,
@@ -117,6 +118,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Implement from approved feature checklists and apply assets without Unity gameplay tests.",
     )
+    execution_mode.add_argument(
+        "--configurable-generate",
+        action="store_true",
+        help="Generate with independent image, sound, feature, and visual options.",
+    )
+    parser.add_argument("--skip-image-assets", action="store_true")
+    parser.add_argument("--skip-sound-assets", action="store_true")
+    parser.add_argument("--skip-feature-validation", action="store_true")
+    parser.add_argument("--feature-validation-retries", type=int, choices=range(0, 11), default=10)
+    parser.add_argument("--visual-repair-rounds", type=int, choices=range(1, 4), default=3)
     visual_mode = parser.add_mutually_exclusive_group()
     visual_mode.add_argument(
         "--visual-validation",
@@ -131,6 +142,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip screenshot/VLM validation even when the environment enables it.",
     )
     parser.set_defaults(visual_validation=None)
+    quality_mode = parser.add_mutually_exclusive_group()
+    quality_mode.add_argument(
+        "--visual-quality-report",
+        dest="visual_quality_report",
+        action="store_true",
+        help=("Capture timed and directional Unity frames and create a read-only VLM HTML report."),
+    )
+    quality_mode.add_argument(
+        "--skip-visual-quality-report",
+        dest="visual_quality_report",
+        action="store_false",
+        help="Skip the read-only visual quality report even when the environment enables it.",
+    )
+    parser.set_defaults(visual_quality_report=None)
     return parser
 
 
@@ -192,7 +217,32 @@ def main() -> int:
         parser.error("--quiet-result requires --result-file")
     if arguments.game_test and arguments.visual_validation is False:
         parser.error("--game-test cannot be combined with --skip-visual-validation")
-    os.environ["MAINFLOW_FAST_TRACK"] = "1" if arguments.fast_track else "0"
+    if not arguments.configurable_generate and any(
+        (
+            arguments.skip_image_assets,
+            arguments.skip_sound_assets,
+            arguments.skip_feature_validation,
+        )
+    ):
+        parser.error("asset and feature skip options require --configurable-generate")
+    os.environ["MAINFLOW_FAST_TRACK"] = (
+        "1"
+        if arguments.fast_track
+        or (arguments.configurable_generate and arguments.skip_feature_validation)
+        else "0"
+    )
+    if arguments.configurable_generate:
+        os.environ["MAINFLOW_IMPLEMENT_FROM_CHECKLIST"] = "1"
+        os.environ["MAINFLOW_FEATURE_CHECKLIST_RETRIES"] = str(arguments.feature_validation_retries)
+        os.environ["MAINFLOW_FEATURE_CHECKLIST_AGENT_REPAIRS"] = "0"
+        os.environ["MAINFLOW_DYNAMIC_CHECKLIST_STRICT"] = "1"
+        os.environ["MAINFLOW_VISUAL_VALIDATION_ATTEMPTS"] = str(arguments.visual_repair_rounds)
+        os.environ["MAINFLOW_SKIP_FEATURE_CHECKLISTS"] = (
+            "1" if arguments.skip_feature_validation else "0"
+        )
+        os.environ["MAINFLOW_SKIP_VISUAL_CAPTURE"] = (
+            "1" if arguments.visual_validation is False else "0"
+        )
     if arguments.workspace:
         os.environ["MAINFLOW_WORKSPACE"] = str(arguments.workspace.resolve())
     configure_game_builder_environment(
@@ -202,6 +252,12 @@ def main() -> int:
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1"
     elif arguments.visual_validation is not None:
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1" if arguments.visual_validation else "0"
+    if arguments.visual_quality_report is not None:
+        os.environ["MAINFLOW_VISUAL_QUALITY_REPORT"] = (
+            "1" if arguments.visual_quality_report else "0"
+        )
+    if arguments.configurable_generate and arguments.visual_validation is False:
+        os.environ["MAINFLOW_VISUAL_QUALITY_REPORT"] = "0"
 
     launcher = UnityEditorAutoLauncher.capture(ArtifactManager().workspace_root)
     try:
@@ -214,7 +270,13 @@ def _execute_workflow(arguments: argparse.Namespace) -> int:
 
     initial_state = load_request(arguments)
     graph = (
-        build_fast_track_graph()
+        build_configurable_graph(
+            image=not arguments.skip_image_assets,
+            sound=not arguments.skip_sound_assets,
+            feature_validation=not arguments.skip_feature_validation,
+        )
+        if arguments.configurable_generate
+        else build_fast_track_graph()
         if arguments.fast_track
         else build_game_test_graph()
         if arguments.game_test
@@ -222,6 +284,56 @@ def _execute_workflow(arguments: argparse.Namespace) -> int:
     )
     final_state = cast(WorkflowState, graph.invoke(initial_state))
     manager = ArtifactManager()
+    if arguments.configurable_generate and (
+        arguments.skip_image_assets
+        or arguments.skip_sound_assets
+        or arguments.skip_feature_validation
+    ):
+        project_id = final_state["project_id"]
+        draft = manager.read_json(final_state["game_logic_draft"])
+        game_validation = manager.read_json(final_state["game_validation_result"])
+        image_generation = manager.read_json(final_state["image_draft"])
+        sound_generation = manager.read_json(final_state["sound_draft"])
+        image_validation = manager.read_json(final_state["image_validation_result"])
+        sound_validation = manager.read_json(final_state["sound_validation_result"])
+        integrated = manager.read_json(final_state["integrated_game"])
+        visual = manager.read_json(final_state["visual_validation_result"])
+        passed = all(
+            (
+                draft["status"] == "generated",
+                game_validation["status"] == "passed",
+                image_validation["status"] == "passed",
+                sound_validation["status"] == "passed",
+                integrated["status"] == "integrated",
+                visual["status"] == "passed"
+                if arguments.visual_validation
+                else visual["status"] == "skipped",
+            )
+        )
+        output = {
+            "mode": "generate",
+            "status": "generated_with_selected_checks" if passed else "failed",
+            "options": {
+                "image": not arguments.skip_image_assets,
+                "sound": not arguments.skip_sound_assets,
+                "feature_validation": not arguments.skip_feature_validation,
+                "visual_validation": bool(arguments.visual_validation),
+                "feature_validation_retries": arguments.feature_validation_retries,
+                "visual_repair_rounds": arguments.visual_repair_rounds,
+            },
+            "project_id": project_id,
+            "project_root": str(manager.ensure_project(project_id)),
+            "game_validation": game_validation,
+            "image_generation": image_generation,
+            "sound_generation": sound_generation,
+            "image_validation": image_validation,
+            "sound_validation": sound_validation,
+            "integrated_game": integrated,
+            "visual_validation": visual,
+            "final_state": final_state,
+        }
+        emit_result(output, arguments.result_file, quiet=arguments.quiet_result)
+        return 0 if passed else 1
     if arguments.fast_track:
         draft = manager.read_json(final_state["game_logic_draft"])
         integrated = manager.read_json(final_state["integrated_game"])

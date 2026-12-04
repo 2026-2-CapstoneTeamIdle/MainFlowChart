@@ -41,6 +41,8 @@ def classify_failure(outcome: UnityValidationOutcome) -> FailureClassification:
         for token in (
             "no valid unity editor license",
             "failed to activate",
+            "attempt to write a readonly database",
+            "permission denied, mkdir '/home/mainflow/.cache",
             "access is denied",
             "another unity instance is running",
             "project already open in another instance",

@@ -52,6 +52,14 @@ def game_quality_validator_node(
                 raise ValueError(f"Cross-project Validator AI input: {key}")
             evidence[key] = manager.read_json(reference)
 
+        visual_evidence = evidence.get("visual_validation_result")
+        if isinstance(visual_evidence, dict):
+            quality_reference = visual_evidence.get("quality_report")
+            if isinstance(quality_reference, dict):
+                if quality_reference.get("project_id") != state["project_id"]:
+                    raise ValueError("Cross-project Validator AI visual quality report")
+                evidence["visual_quality_report"] = manager.read_json(quality_reference)
+
         final_result = evidence["final_validation_result"]
         if final_result.get("status") != "passed":
             report = _hard_failure_report(evidence)
@@ -94,6 +102,7 @@ def game_quality_validator_node(
         )
         report = _normalize_duration_limitation(report, final_result)
         report = _enforce_ui_readability(report, evidence.get("visual_validation_result"))
+        report = _enforce_visual_quality_findings(report, evidence.get("visual_quality_report"))
         if (
             final_result.get("status") == "passed"
             and report.get("status") in {"needs_revision", "failed"}
@@ -183,6 +192,55 @@ def _enforce_ui_readability(
     return cast(GameValidatorAIResult, {**report, "status": "needs_revision", "findings": existing})
 
 
+def _enforce_visual_quality_findings(
+    report: GameValidatorAIResult, quality_report: dict[str, Any] | None
+) -> GameValidatorAIResult:
+    """Escalate read-only VLM findings to the later CLI file-repair layer."""
+
+    if not isinstance(quality_report, dict) or quality_report.get("status") != "completed":
+        return report
+    directives = quality_report.get("repair_directives")
+    if not isinstance(directives, list) or not directives:
+        return report
+    capture_paths = {
+        str(item.get("capture_id")): str(item.get("relative_path"))
+        for item in quality_report.get("captures", [])
+        if isinstance(item, dict) and item.get("capture_id") and item.get("relative_path")
+    }
+    existing = list(report.get("findings", []))
+    known_messages = {str(item.get("message", "")) for item in existing}
+    for directive in directives:
+        if not isinstance(directive, dict):
+            continue
+        directive_id = str(directive.get("directive_id", "VQ"))
+        marker = f"VLM visual repair {directive_id}:"
+        if any(marker in message for message in known_messages):
+            continue
+        evidence = [
+            capture_paths[capture_id]
+            for capture_id in directive.get("evidence", [])
+            if capture_id in capture_paths
+        ]
+        message = (
+            f"{marker} [{directive.get('criterion_id', 'VISUAL')}/"
+            f"{directive.get('category', 'visual_presentation')}] "
+            f"{directive.get('problem', '')}"
+        )
+        existing.append(
+            {
+                "severity": directive.get("severity", "warning"),
+                "category": "presentation",
+                "message": message,
+                "evidence": evidence,
+                "recommendation": str(directive.get("required_change", "")),
+            }
+        )
+        known_messages.add(message)
+    if len(existing) == len(report.get("findings", [])):
+        return report
+    return cast(GameValidatorAIResult, {**report, "status": "needs_revision", "findings": existing})
+
+
 def _repair_and_review_quality(
     project_id: str,
     manager: ArtifactManager,
@@ -256,7 +314,13 @@ def _repair_and_review_quality(
                 "integration",
                 "evidence",
             }
-            and "placeholder" not in finding.get("message", "").lower()
+            and not (
+                "placeholder" in finding.get("message", "").lower()
+                and "visual validation" in finding.get("message", "").lower()
+                and any(
+                    token in finding.get("message", "").lower() for token in ("skipped", "disabled")
+                )
+            )
             and (
                 finding.get("category")
                 in {

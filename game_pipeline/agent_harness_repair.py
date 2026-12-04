@@ -24,6 +24,7 @@ def repair_with_configured_agent_harness(
     request: ParsedRequest,
     initial_outcome: UnityValidationOutcome,
     phase: str,
+    compile_only: bool = False,
     record: Callable[[str, Any], None] | None = None,
 ) -> AgentPostValidationRepairResult | None:
     """Repair only Codex/Claude projects; ordinary pipeline behavior remains unchanged."""
@@ -56,6 +57,7 @@ def repair_with_configured_agent_harness(
         initial_outcome=initial_outcome,
         phase=phase,
         max_repairs=min(max_repairs, settings.max_repairs),
+        compile_only=compile_only,
     )
 
 

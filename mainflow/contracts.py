@@ -820,6 +820,18 @@ class VisualValidationFinding(TypedDict):
     suggested_files: list[str]
 
 
+class VisualRepairDirective(TypedDict):
+    directive_id: str
+    criterion_id: str
+    category: Literal["tile_surface", "sprite_placement", "ui_text", "visual_presentation"]
+    severity: Literal["warning", "error"]
+    problem: str
+    required_change: str
+    target_files: list[str]
+    protected_systems: list[str]
+    evidence: NotRequired[list[str]]
+
+
 class VisualValidationAttempt(TypedDict):
     attempt: int
     status: Literal["passed", "needs_revision", "failed"]
@@ -828,9 +840,52 @@ class VisualValidationAttempt(TypedDict):
     screenshot: ArtifactReference | None
     checklist_results: list[VisualChecklistResult]
     findings: list[VisualValidationFinding]
+    repair_directives: NotRequired[list[VisualRepairDirective]]
     modified_files: list[str]
     compile_passed: bool | None
     feature_checklist_passed: bool | None
+
+
+class VisualQualityCriterionResult(TypedDict):
+    id: str
+    category: str
+    name: str
+    weight: float
+    rating: float
+    reason: str
+    evidence: list[str]
+
+
+class VisualQualityFinding(TypedDict, total=False):
+    id: str
+    criterion_id: str
+    severity: Literal["low", "medium", "high"]
+    message: str
+    recommendation: str
+    evidence: list[str]
+    box: dict[str, object]
+
+
+class VisualQualityReport(TypedDict, total=False):
+    report_version: Literal["1.0.0"]
+    status: Literal["completed", "failed", "skipped"]
+    scope: Literal["validated_game", "diagnostic"]
+    run_id: str
+    project_id: str
+    provider: str
+    model: str
+    score: float
+    weighted_likert: float
+    evaluated_weight_percent: float
+    category_scores: dict[str, float]
+    summary: str
+    criteria: list[VisualQualityCriterionResult]
+    mood: dict[str, object]
+    findings: list[VisualQualityFinding]
+    repair_directives: list[VisualRepairDirective]
+    captures: list[dict[str, object]]
+    source_integrity: dict[str, object]
+    limitations: list[str]
 
 
 class VisualValidationResult(TypedDict):
@@ -840,10 +895,15 @@ class VisualValidationResult(TypedDict):
     status: Literal["passed", "failed", "skipped"]
     model: str
     max_attempts: int
+    max_repair_rounds: NotRequired[int]
     attempts: list[VisualValidationAttempt]
     target_image: ArtifactReference | None
     summary: str
+    scope: NotRequired[Literal["validated_game", "diagnostic"]]
+    limitations: NotRequired[list[str]]
     ui_readability: NotRequired[dict[str, object]]
+    quality_report: NotRequired[ArtifactReference]
+    quality_report_html: NotRequired[ArtifactReference]
 
 
 # ---------------------------------------------------------------------------

@@ -24,6 +24,56 @@ class ReconfigurableTextStream(io.TextIOWrapper):
 
 
 class RunFlowExitTest(unittest.TestCase):
+    def test_configurable_generate_keeps_disabled_stages_explicit(self):
+        state = {
+            "project_id": "20261204_01",
+            "game_logic_draft": "draft",
+            "game_validation_result": "game",
+            "image_draft": "image",
+            "sound_draft": "sound",
+            "image_validation_result": "image-check",
+            "sound_validation_result": "sound-check",
+            "integrated_game": "integrated",
+            "visual_validation_result": "visual",
+        }
+        values = {
+            "draft": {"status": "generated"},
+            "game": {"status": "passed"},
+            "image": {"status": "generated", "assets": []},
+            "sound": {"status": "generated", "assets": []},
+            "image-check": {"status": "passed"},
+            "sound-check": {"status": "passed"},
+            "integrated": {"status": "integrated"},
+            "visual": {"status": "skipped"},
+        }
+        manager = MagicMock()
+        manager.read_json.side_effect = values.__getitem__
+        manager.ensure_project.return_value = "workspace/test"
+        with (
+            patch("mainflow.run_flow.load_request", return_value={}),
+            patch("mainflow.run_flow.build_configurable_graph") as graph,
+            patch("mainflow.run_flow.ArtifactManager", return_value=manager),
+            patch("mainflow.run_flow.emit_result") as emit,
+            patch(
+                "sys.argv",
+                [
+                    "mainflow",
+                    "--configurable-generate",
+                    "--skip-image-assets",
+                    "--skip-sound-assets",
+                    "--skip-feature-validation",
+                    "--skip-visual-validation",
+                ],
+            ),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            graph.return_value.invoke.return_value = state
+            result = main()
+        self.assertEqual(result, 0)
+        graph.assert_called_once_with(image=False, sound=False, feature_validation=False)
+        self.assertEqual(emit.call_args.args[0]["status"], "generated_with_selected_checks")
+        self.assertEqual(emit.call_args.args[0]["options"]["visual_validation"], False)
+
     def test_repository_env_is_loaded_without_overriding_shell_values(self):
         with patch("mainflow.run_flow.load_dotenv") as load_dotenv:
             load_repository_environment()

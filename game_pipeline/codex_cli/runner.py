@@ -8,6 +8,7 @@ import queue
 import subprocess
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Never
@@ -58,7 +59,7 @@ class CodexCliRunner:
         audit_directory: Path,
         sandbox: str = "workspace-write",
         timeout_seconds: float | None = None,
-        image_paths: tuple[Path, ...] = (),
+        image_paths: Sequence[Path] = (),
     ) -> CodexCliResult:
         root = project_root.resolve()
         if not root.is_dir():
@@ -73,6 +74,16 @@ class CodexCliRunner:
         schema_path.write_text(
             json.dumps(schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+        resolved_images: list[Path] = []
+        for image_path in image_paths:
+            resolved = image_path.resolve()
+            if not resolved.is_file():
+                raise FileNotFoundError(f"Codex image input does not exist: {resolved}")
+            if not resolved.is_relative_to(root):
+                raise ValueError("Codex image attachment must be inside the Unity project")
+            if resolved.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+                raise ValueError(f"Codex image input has an unsupported extension: {resolved}")
+            resolved_images.append(resolved)
 
         command = [
             str(self.settings.executable),
@@ -80,11 +91,6 @@ class CodexCliRunner:
             "--cd",
             str(root),
         ]
-        for image_path in image_paths:
-            resolved_image = image_path.resolve()
-            if not resolved_image.is_file() or not resolved_image.is_relative_to(root):
-                raise ValueError("Codex image attachment must be inside the Unity project")
-            command.extend(["--image", str(resolved_image)])
         if _docker_sandbox_bypass_enabled():
             command.append("--dangerously-bypass-approvals-and-sandbox")
         else:
@@ -106,6 +112,8 @@ class CodexCliRunner:
             command.extend(["--config", f"model_reasoning_effort={self.settings.reasoning_effort}"])
         if self.settings.service_tier:
             command.extend(["--config", f'service_tier="{self.settings.service_tier}"'])
+        for image_path in resolved_images:
+            command.extend(["--image", str(image_path)])
         command.append("-")
 
         started = time.monotonic()
