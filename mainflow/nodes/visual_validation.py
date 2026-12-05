@@ -1,4 +1,4 @@
-"""Optional visual target comparison and bounded repair Node."""
+"""Optional checklist-based visual review and bounded repair Node."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from game_pipeline.visual_validation import (
     build_visual_target_prompt,
     visual_attempt_limit,
     visual_force_rounds_enabled,
+    visual_review_mode,
     visual_validation_enabled,
 )
 from mainflow.ArtifactManager import ArtifactManager
@@ -144,7 +145,8 @@ class RunNodeLLMVisualTargetGenerator:
 # - 입력 파일: game/unity_project, Visual Checklist.md
 # - 출력 State: visual_validation_result(ArtifactReference)
 # - 출력 파일: validation/visual_validation_result.json,
-#   validation/visual/target.png, validation/visual/attempt_N.png,
+#   validation/visual/initial.png, validation/visual/vlm_round_NN.png,
+#   validation/visual/target.png(Legacy 전용),
 #   validation/visual_quality/{run_id}/report.json,
 #   validation/visual_quality/{run_id}/report.html(선택)
 # - 다음 Node: final_validation
@@ -153,6 +155,7 @@ def visual_validation_node(
 ) -> VisualValidationAgentOutput:
     manager = ArtifactManager()
     project_id = state["project_id"]
+    review_mode = visual_review_mode()
     allow_failed_game = False
     ui_readability = (
         None
@@ -166,6 +169,7 @@ def visual_validation_node(
             "report_version": "1.0.0",
             "contract_version": CONTRACT_VERSION,
             "mode": "disabled",
+            "review_mode": review_mode,
             "status": "skipped",
             "model": "none",
             "max_attempts": visual_attempt_limit() + 1,
@@ -181,8 +185,12 @@ def visual_validation_node(
         return _write_result(manager, project_id, result)
 
     log(
-        "최초 화면을 저장한 뒤 목표 화면과 Unity 캡처를 VLM으로 비교하고 "
-        f"최대 {visual_attempt_limit()}회 수정합니다."
+        (
+            "목표 화면과 Unity 캡처를 비교하는 Legacy 검증을 실행합니다."
+            if review_mode == "legacy"
+            else "Unity 화면을 캡처해 시각 체크리스트로 평가합니다."
+        )
+        + f" 최대 {visual_attempt_limit()}회 수정합니다."
     )
     try:
         request = cast(ParsedRequest, manager.read_json(state["parsed_request"]))
@@ -223,10 +231,14 @@ def visual_validation_node(
         result = VisualValidationWorkflow(
             editor=editor,
             timeout_seconds=int(os.environ.get("MAINFLOW_UNITY_VALIDATION_TIMEOUT_SECONDS", "300")),
-            checklist_path=repository_root / "Visual Checklist.md",
+            checklist_path=repository_root
+            / ("Visual Checklist Legacy.md" if review_mode == "legacy" else "Visual Checklist.md"),
             source_docs=repository_root / "docs",
             attempts=visual_attempt_limit(),
-            target_generator=RunNodeLLMVisualTargetGenerator(manager),
+            target_generator=(
+                RunNodeLLMVisualTargetGenerator(manager) if review_mode == "legacy" else None
+            ),
+            review_mode=review_mode,
             capture=UnityVisualCapture(editor, _visual_capture_timeout_seconds()),
             force_all_rounds=visual_force_rounds_enabled(),
             skip_feature_checks=os.environ.get("MAINFLOW_SKIP_FEATURE_CHECKLISTS") == "1",
@@ -244,6 +256,7 @@ def visual_validation_node(
             "report_version": "1.0.0",
             "contract_version": CONTRACT_VERSION,
             "mode": "enabled",
+            "review_mode": review_mode,
             "status": "failed",
             "model": os.environ.get(VISUAL_MODEL_ENV, DEFAULT_VLM_MODEL),
             "max_attempts": visual_attempt_limit() + 1,

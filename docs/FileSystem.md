@@ -223,9 +223,10 @@ LLM이 MCP로 Unity 소스 등 생성 중인 작업 파일을 수정할 때도 `
 - `validation/final_validation_result.json`: 기준별 판정, 실패 원인, `evidence` 참조와 최종 패키지 참조.
 - `validation/visual_validation_result.json`: 시각 검증 모드, 회차별 점수·finding·수정 파일과
   Unity 재검증 결과. 비활성 실행도 `skipped` 기록을 남긴다.
-- `validation/visual_target_source_*.png`: `run_node_llm`이 직접 만든 비교 전용 원본. 게임 에셋
-  manifest 또는 Unity 적용 입력으로 사용하지 않는다.
-- `validation/visual/target.png`, `attempt_N.png`: 목표 화면과 회차별 실제 Unity 캡처.
+- `validation/visual/initial.png`, `vlm_round_01.png`~`vlm_round_03.png`: 기본
+  체크리스트 평가에 사용한 실제 Unity 캡처.
+- `validation/visual_target_source_*.png`, `validation/visual/target.png`: Legacy 목표 이미지
+  비교 모드에서만 생성하며 게임 에셋 manifest 또는 Unity 적용 입력으로 사용하지 않는다.
 - `validation/visual_quality/{run_id}/captures/*.png`: 읽기 전용 VLM 품질 평가에 사용한 3·5·10초
   화면과 네 방향 연속 프레임 28장.
 - `validation/visual_quality/{run_id}/report.json`, `report.html`: UI·스프라이트·타일·애니메이션의

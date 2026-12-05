@@ -49,7 +49,7 @@ Generate 옆 톱니바퀴에서 네 옵션을 독립적으로 설정한다. 기�
 | 이미지 | 생성·검증·Unity 적용 | 이미지 생성·검증·적용 생략 |
 | 사운드 | 생성·검증·Unity 적용 | 사운드 생성·검증·적용 생략 |
 | 기능 검증 | Unity Test Framework 동적 Checklist 검증·수정 | 기능 검증 생략, Unity 컴파일은 확인 |
-| 시각 검증 | 목표 화면·Unity 캡처 VLM 비교·수정 | 목표 이미지·화면 캡처·VLM 비교 생략 |
+| 시각 검증 | Unity 캡처를 체크리스트로 VLM 평가·수정 | 화면 캡처·VLM 평가 생략 |
 
 기능 검증 수정 횟수는 0~10회, 시각 검증 수정 횟수는 1~3회로 설정한다. 수정 횟수는 최초
 검사를 제외한다. 모든 조합에서 Feature 승인 직후 저장한 Checklist를 최초 게임 구현 입력으로
@@ -374,22 +374,22 @@ Codex 모델과 추론 수준으로 읽기 전용 JSON 분석을 수행한다. �
 
 ### 일반 Generate에서 시각 검증 실행
 
-일반 `Generate`는 네 옵션이 모두 켜져 있으며 시각 검증도 실행한다. 목표 이미지 제공자를
-웹 AI 설정의 `검증용 목표 이미지`에서 먼저 지정한다. 초기 캡처와
+일반 `Generate`는 네 옵션이 모두 켜져 있으며 시각 검증도 실행한다. 기본 VLM은
+Unity 실제 화면을 체크리스트와 사용자 입력으로 평가하므로 목표 이미지 설정이 필요 없다. 초기 캡처와
 1·2·3회차 캡처를 모두 남기는 실험에는 `MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS=1`도
 설정한다. 이 값은 합격 판정이 일찍 나와도 나머지 화면을 다시 캡처하며, 수정할 문제가
 없을 때는 파일을 강제로 변경하지 않는다.
 
-웹 설정에서 `게임 이미지 에셋`과 `검증용 목표 이미지`를 OpenAI의
-`gpt-image-2.5-sunburst`, `플레이 화면 비교(VLM)`를 `Codex CLI`의 `builder`로
-선택할 수 있다. 목표 이미지는 비교 전용이며 에셋 생성 백엔드와 별도로 호출된다.
+웹 설정에서 `게임 이미지 에셋`을 OpenAI의 `gpt-image-2.5-sunburst`,
+`플레이 화면 평가(VLM)`를 `Codex CLI`의 `builder`로 선택할 수 있다.
 새 설정의 VLM 판독 기본값은 `Codex CLI`/`builder`다. 기존에 저장한 사용자 모델 선택은 유지한다.
-Codex CLI의 ChatGPT 로그인은 게임 제작과 VLM 판독에 사용한다. OpenAI Images API를
-호출하는 두 이미지 역할에는 별도로 등록한 `OPENAI_API_KEY`가 필요하다.
+Codex CLI의 ChatGPT 로그인은 게임 제작과 VLM 판독에 사용한다. 게임 이미지 에셋을
+OpenAI Images API로 생성할 때만 별도 `OPENAI_API_KEY`가 필요하다.
 
-캡처는 `workspace/{project_id}/validation/visual/target.png`, `initial.png`,
-`vlm_round_01.png`부터 `vlm_round_03.png`까지 저장된다. 화면 비교와 재검증 결과는
+캡처는 `workspace/{project_id}/validation/visual/initial.png`,
+`vlm_round_01.png`부터 `vlm_round_03.png`까지 저장된다. 체크리스트 평가와 재검증 결과는
 같은 프로젝트의 `validation/visual_validation_result.json`에서 확인한다.
+기존 목표 이미지 비교는 `MAINFLOW_VISUAL_REVIEW_MODE=legacy`에서만 사용한다.
 
 ## 생성 파일
 

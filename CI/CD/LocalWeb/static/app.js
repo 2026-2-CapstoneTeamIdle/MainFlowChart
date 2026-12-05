@@ -810,6 +810,7 @@ async function logoutUnity() {
 function renderCatalog(payload) {
   modelGrid.replaceChildren();
   payload.roles.forEach((role) => {
+    if (role.id === "visual_target_image") return;
     const card = document.createElement("article");
     card.className = "model-card";
     card.dataset.role = role.id;
@@ -1057,7 +1058,7 @@ function groupWorkflowLogs(logs) {
       else if (/^(?:게임 로직을 설계|이번 실행의 콘텐츠|설치된 .*(?:CLI|Code)|레벨에 배치된|HUD 패널)/.test(body)) stage = "게임 설계 및 구현";
       else if (/^(?:Unity 컴파일|실행 검증에서|진단용 Unity|요청 기능 생성은)/.test(body)) stage = "Unity 검증 및 오류 수리";
       else if (/^(?:이미지 에셋을 생성|사운드 에셋|게임 검증 결과를 바탕|유저 입력 \+|이미지 검증|사운드 검증)/.test(body)) stage = "이미지·사운드 생성 및 검증";
-      else if (/^(?:검증을 통과한 .*에셋|컴파일을 통과한 진단용|실제 이미지 백엔드|목표 화면과)/.test(body)) stage = "에셋 적용 및 화면 확인";
+      else if (/^(?:검증을 통과한 .*에셋|컴파일을 통과한 진단용|실제 이미지 백엔드|목표 화면과|Unity 화면을 캡처해)/.test(body)) stage = "에셋 적용 및 화면 확인";
       else if (/^(?:최종 에셋과|독립 Validator|독립 품질 평가|게임 생성 파이프라인이 완료)/.test(body)) stage = "최종 검증 및 품질 평가";
       else if (/^\[WEB\]\[ERROR\]/.test(line)) stage = "실행 결과";
     }

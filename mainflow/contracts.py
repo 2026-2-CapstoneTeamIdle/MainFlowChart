@@ -844,6 +844,7 @@ class VisualValidationAttempt(TypedDict):
     modified_files: list[str]
     compile_passed: bool | None
     feature_checklist_passed: bool | None
+    timing_seconds: NotRequired[dict[str, float]]
 
 
 class VisualQualityCriterionResult(TypedDict):
@@ -892,6 +893,7 @@ class VisualValidationResult(TypedDict):
     report_version: Literal["1.0.0"]
     contract_version: ContractVersion
     mode: Literal["enabled", "disabled"]
+    review_mode: NotRequired[Literal["checklist", "legacy"]]
     status: Literal["passed", "failed", "skipped"]
     model: str
     max_attempts: int
@@ -904,6 +906,7 @@ class VisualValidationResult(TypedDict):
     ui_readability: NotRequired[dict[str, object]]
     quality_report: NotRequired[ArtifactReference]
     quality_report_html: NotRequired[ArtifactReference]
+    timing_seconds: NotRequired[dict[str, float]]
 
 
 # ---------------------------------------------------------------------------

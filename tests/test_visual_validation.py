@@ -17,6 +17,7 @@ from game_pipeline.visual_validation import (
     load_visual_checklist,
     visual_attempt_limit,
     visual_force_rounds_enabled,
+    visual_review_mode,
     visual_validation_enabled,
 )
 from mainflow.ArtifactManager import ArtifactManager
@@ -78,6 +79,38 @@ class _Repair:
 
 
 class VisualValidationTest(unittest.TestCase):
+    def test_codex_vlm_receives_only_current_capture_in_checklist_mode(self) -> None:
+        ids = ("VC01",)
+        response = {
+            "status": "passed",
+            "score": 90,
+            "summary": "visible",
+            "results": [{"id": "VC01", "s": "passed", "m": "visible"}],
+            "findings": [],
+        }
+        settings = MagicMock(model="codex-vision-test")
+        runner = MagicMock()
+        runner.run.return_value.final_response = response
+        with (
+            patch.dict("os.environ", {"LLM_VISUAL_VALIDATION_PROVIDER": "codex_cli"}),
+            patch(
+                "game_pipeline.visual_validation.CodexHarnessSettings.from_environment",
+                return_value=settings,
+            ),
+            patch("game_pipeline.visual_validation.CodexCliRunner", return_value=runner),
+        ):
+            review, model = VisualVLMReviewer().review(
+                current=b"capture",
+                checklist="check",
+                checklist_ids=ids,
+                request={"genre": "뱀서류", "condition": "생존한다."},
+                inventory=[],
+            )
+        self.assertEqual(review["status"], "passed")
+        self.assertEqual(model, "codex-vision-test")
+        self.assertEqual(len(runner.run.call_args.kwargs["image_paths"]), 1)
+        self.assertIn("single attached image", runner.run.call_args.kwargs["prompt"])
+
     def test_codex_vlm_receives_both_images_without_local_provider(self) -> None:
         ids = tuple(f"VC{index:02d}" for index in range(1, 14))
         response = {
@@ -670,6 +703,9 @@ class VisualValidationTest(unittest.TestCase):
             workflow._hard_validation = lambda *args, **kwargs: VisualRepairOutcome(  # type: ignore[method-assign]
                 [], True, True, "ok"
             )
+            provider_patch = patch.dict("os.environ", {"LLM_VISUAL_VALIDATION_PROVIDER": "local"})
+            provider_patch.start()
+            self.addCleanup(provider_patch.stop)
             images = []
 
             def record(name, content):
@@ -735,6 +771,109 @@ class VisualValidationTest(unittest.TestCase):
                     "visual/initial.png",
                     "visual/vlm_round_01.png",
                 ],
+            )
+
+    def test_checklist_workflow_does_not_generate_target_image(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "unity_project"
+            project.mkdir()
+            checklist = root / "Visual Checklist.md"
+            checklist.write_text("| VC01 | yes | layout | pass |", encoding="utf-8")
+            images: list[str] = []
+            target = MagicMock()
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=checklist,
+                source_docs=root,
+                attempts=1,
+                target_generator=target,
+                review_mode="checklist",
+                reviewer_factory=lambda: _Reviewer(["passed"]),
+                capture=_Capture(),
+            )
+            workflow._hard_validation = lambda *args, **kwargs: VisualRepairOutcome(  # type: ignore[method-assign]
+                [], True, True, "ok"
+            )
+
+            def record(name: str, content: bytes):
+                images.append(name)
+                return {"artifact_id": name}
+
+            result = workflow.run(
+                project_root=project,
+                workspace_root=root,
+                request={"contract_version": CONTRACT_VERSION, "condition": "생존한다."},
+                logic={},
+                draft={},
+                record_image=record,
+            )
+            target.generate.assert_not_called()
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["review_mode"], "checklist")
+            self.assertIsNone(result["target_image"])
+            self.assertEqual(images, ["visual/initial.png"])
+
+    def test_visual_review_mode_defaults_to_checklist(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(visual_review_mode(), "checklist")
+        self.assertEqual(visual_review_mode("legacy"), "legacy")
+        with self.assertRaises(ValueError):
+            visual_review_mode("unknown")
+
+    def test_visual_repair_rebuilds_saved_scene_before_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "unity_project"
+            assembler = project / "Assets/GameTemplate/Editor/PresentationSceneAssembler.cs"
+            scene = project / "Assets/Scenes/Bootstrap.unity"
+            runtime = project / "Assets/GameTemplate/Runtime/Prototype/Presentation.cs"
+            for path in (assembler, scene, runtime):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("before", encoding="utf-8")
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=root / "Visual Checklist.md",
+                source_docs=root,
+                attempts=1,
+                target_generator=_Target(),
+                skip_feature_checks=True,
+            )
+            events = []
+
+            def codex_repair(_root, _context, _snapshots):
+                assembler.write_text("after", encoding="utf-8")
+                return RepairPlan(
+                    ("Assets/GameTemplate/Editor/PresentationSceneAssembler.cs",),
+                    "fix presentation",
+                    (),
+                )
+
+            def rebuild(_root):
+                events.append("rebuild")
+                scene.write_text("rebuilt", encoding="utf-8")
+
+            def validate(*_args, **_kwargs):
+                events.append("compile")
+                return VisualRepairOutcome([], True, False, "ok")
+
+            with (
+                patch.dict("os.environ", {"LLM_VISUAL_VALIDATION_PROVIDER": "codex_cli"}),
+                patch.object(workflow, "_repair_with_codex", side_effect=codex_repair),
+                patch.object(workflow, "_rebuild_scene", side_effect=rebuild),
+                patch.object(workflow, "_hard_validation", side_effect=validate),
+            ):
+                outcome = workflow._repair(project, root, {}, {}, {"summary": "missing"}, [])
+
+            self.assertEqual(events, ["rebuild", "compile"])
+            self.assertEqual(scene.read_text(encoding="utf-8"), "rebuilt")
+            self.assertIn("Assets/Scenes/Bootstrap.unity", outcome.modified_files)
+            self.assertFalse(
+                workflow._scene_rebuild_needed(
+                    ("Assets/GameTemplate/Runtime/Prototype/Presentation.cs",)
+                )
             )
 
     def test_forced_three_repair_rounds_record_four_gameplay_screens(self) -> None:
@@ -815,6 +954,10 @@ class VisualValidationTest(unittest.TestCase):
             self.assertEqual(result["max_attempts"], 4)
             self.assertEqual(result["max_repair_rounds"], 3)
             self.assertEqual([attempt["attempt"] for attempt in result["attempts"]], [0, 1, 2, 3])
+            self.assertEqual(len(result["attempts"]), 4)
+            self.assertGreaterEqual(result["timing_seconds"]["total"], 0)
+            self.assertGreaterEqual(result["timing_seconds"]["review"], 0)
+            self.assertTrue(all("timing_seconds" in attempt for attempt in result["attempts"]))
             self.assertEqual(
                 images,
                 [

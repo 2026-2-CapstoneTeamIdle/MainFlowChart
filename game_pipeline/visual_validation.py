@@ -14,6 +14,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Protocol, cast
 
 from PIL import Image
@@ -45,8 +46,13 @@ VISUAL_MODEL_ENV = "LLM_VISUAL_VALIDATION_MODEL"
 VISUAL_MAX_TOKENS_ENV = "LLM_VISUAL_VALIDATION_MAX_TOKENS"
 VISUAL_REVIEW_ATTEMPTS_ENV = "LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS"
 VISUAL_FORCE_ROUNDS_ENV = "MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS"
+VISUAL_REVIEW_MODE_ENV = "MAINFLOW_VISUAL_REVIEW_MODE"
+VISUAL_SCENE_REBUILD_TIMEOUT_ENV = "MAINFLOW_VISUAL_SCENE_REBUILD_TIMEOUT_SECONDS"
 DEFAULT_VLM_MODEL = "qwen3-vl-4b-instruct-q4-k-m"
 MAX_VISUAL_ATTEMPTS = 3
+VISUAL_SCENE_PATH = Path("Assets/Scenes/Bootstrap.unity")
+VISUAL_SCENE_BUILD_METHOD = "TeamIdle.GameTemplate.Editor.TemplateProjectBuilder.BuildForPreview"
+VISUAL_SCENE_BUILD_MARKER = "UNITY_PREVIEW_SCENE_READY"
 REQUIRED_VISUAL_IDS = frozenset(
     [*(f"VC{index:02d}" for index in range(1, 9)), "VC11", "VC12", "VC13"]
 )
@@ -91,6 +97,15 @@ def visual_force_rounds_enabled(value: str | None = None) -> bool:
     if normalized in {"0", "false", "no", "off", "disabled"}:
         return False
     raise ValueError(f"{VISUAL_FORCE_ROUNDS_ENV} must be enabled or disabled")
+
+
+def visual_review_mode(value: str | None = None) -> str:
+    """Use capture-only checklist review by default; retain target comparison as Legacy."""
+    mode = value if value is not None else os.environ.get(VISUAL_REVIEW_MODE_ENV, "checklist")
+    mode = mode.strip().lower()
+    if mode not in {"checklist", "legacy"}:
+        raise ValueError(f"{VISUAL_REVIEW_MODE_ENV} must be checklist or legacy")
+    return mode
 
 
 def load_visual_checklist(path: Path) -> tuple[str, tuple[str, ...]]:
@@ -227,17 +242,17 @@ def build_visual_target_prompt(request: ParsedRequest, logic: LogicAnalysis) -> 
 
 
 class VisualVLMReviewer:
-    """Compare target/current screenshots through the common LLM provider adapter."""
+    """Score a Unity capture against the checklist, with optional Legacy target comparison."""
 
     def review(
         self,
         *,
-        target: bytes,
         current: bytes,
         checklist: str,
         checklist_ids: tuple[str, ...],
         request: ParsedRequest,
         inventory: list[str],
+        target: bytes | None = None,
     ) -> tuple[dict[str, Any], str]:
         provider_name = os.environ.get(VISUAL_PROVIDER_ENV, "codex_cli")
         if provider_name.strip().lower() == "codex_cli":
@@ -278,33 +293,44 @@ class VisualVLMReviewer:
         async def call() -> str:
             provider = create_llm_provider(settings)
             try:
+                content: list[dict[str, Any]] = [
+                    {
+                        "type": "text",
+                        "text": self._prompt(
+                            checklist,
+                            checklist_ids,
+                            request,
+                            inventory,
+                            legacy=target is not None,
+                        ),
+                    }
+                ]
+                if target is not None:
+                    content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _data_url(target), "detail": "high"},
+                        }
+                    )
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": _data_url(current), "detail": "high"},
+                    }
+                )
                 response = await provider.complete(
                     [
                         LLMConversationMessage(
                             role="user",
-                            content=[
-                                {
-                                    "type": "text",
-                                    "text": self._prompt(
-                                        checklist, checklist_ids, request, inventory
-                                    ),
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": _data_url(target), "detail": "high"},
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": _data_url(current), "detail": "high"},
-                                },
-                            ],
+                            content=content,
                         )
                     ],
                     [],
                     system_prompt=(
-                        "You are a strict 2D game visual QA lead. The first image is the intended "
-                        "target and the second is the current Unity capture. Judge only visible "
-                        "evidence and return strict JSON without markdown."
+                        "You are a strict 2D game visual QA lead. Evaluate the current Unity "
+                        "capture against the user request and visual checklist. A second image "
+                        "exists only in Legacy mode. Judge visible evidence only and return "
+                        "strict JSON without markdown."
                     ),
                     temperature=0.0,
                     require_tool=False,
@@ -341,12 +367,12 @@ class VisualVLMReviewer:
     def _review_with_codex(
         self,
         *,
-        target: bytes,
         current: bytes,
         checklist: str,
         checklist_ids: tuple[str, ...],
         request: ParsedRequest,
         inventory: list[str],
+        target: bytes | None = None,
     ) -> tuple[dict[str, Any], str]:
         from dataclasses import replace
 
@@ -356,23 +382,37 @@ class VisualVLMReviewer:
             settings = replace(settings, model=selected_model)
         with tempfile.TemporaryDirectory(prefix="mainflow-codex-vlm-") as directory:
             root = Path(directory)
-            target_path = root / "target.png"
             current_path = root / "current.png"
-            target_path.write_bytes(target)
             current_path.write_bytes(current)
+            image_paths = (current_path,)
+            if target is not None:
+                target_path = root / "target.png"
+                target_path.write_bytes(target)
+                image_paths = (target_path, current_path)
             result = CodexCliRunner(settings).run(
                 project_root=root,
                 prompt=(
-                    "You are a strict 2D game visual QA lead. The attached images are "
-                    "ordered: target first, current Unity capture second. Judge only visible "
-                    "evidence. Return exactly the requested JSON object.\n\n"
-                    + self._prompt(checklist, checklist_ids, request, inventory)
+                    "You are a strict 2D game visual QA lead. "
+                    + (
+                        "Legacy images are ordered: target first, current Unity capture second. "
+                        if target is not None
+                        else "The single attached image is the current Unity capture. "
+                    )
+                    + "Judge visible evidence against the visual checklist and user request. "
+                    "Return exactly the requested JSON object.\n\n"
+                    + self._prompt(
+                        checklist,
+                        checklist_ids,
+                        request,
+                        inventory,
+                        legacy=target is not None,
+                    )
                 ),
                 schema=_codex_visual_review_schema(checklist_ids),
                 audit_directory=root / "audit",
                 sandbox="read-only",
                 timeout_seconds=int(os.environ.get("LLM_TIMEOUT_SECONDS", "600")),
-                image_paths=(target_path, current_path),
+                image_paths=image_paths,
             )
             payload = self._normalize(result.final_response)
             if payload.get("status") == "passed":
@@ -434,8 +474,17 @@ class VisualVLMReviewer:
         checklist_ids: tuple[str, ...],
         request: ParsedRequest,
         inventory: list[str],
+        *,
+        legacy: bool = False,
     ) -> str:
-        return f"""Compare image 1 (target) with image 2 (current Unity game).
+        task = (
+            "Compare image 1 (Legacy target) with image 2 (current Unity game)."
+            if legacy
+            else "Inspect the single current Unity gameplay capture. Score every checklist "
+            "criterion against the user request. There is no target image. Do not invent "
+            "a reference composition."
+        )
+        return f"""{task}
 
 REQUEST:
 {json.dumps(request, ensure_ascii=False, default=str)}
@@ -453,7 +502,7 @@ shape and include every criterion ID {list(checklist_ids)}:
 {{
   "status": "passed|needs_revision",
   "score": 0,
-  "summary": "short comparison",
+  "summary": "short visual assessment",
   "results": [
     {{"id": "VC01", "s": "passed|failed|unverifiable", "m": "visible evidence"}}
   ],
@@ -654,7 +703,7 @@ class VisualRepairOutcome:
 
 
 class VisualValidationWorkflow:
-    """Generate, compare, repair, and revalidate at most three visual attempts."""
+    """Capture, checklist-score, repair, and revalidate with optional Legacy comparison."""
 
     def __init__(
         self,
@@ -664,7 +713,7 @@ class VisualValidationWorkflow:
         checklist_path: Path,
         source_docs: Path,
         attempts: int,
-        target_generator: VisualTargetGenerator,
+        target_generator: VisualTargetGenerator | None = None,
         reviewer_factory: Callable[[], VisualVLMReviewer] = VisualVLMReviewer,
         capture: UnityVisualCapture | None = None,
         repair_factory: Callable[[], FeatureChecklistRepairAI] = (
@@ -672,6 +721,7 @@ class VisualValidationWorkflow:
         ),
         force_all_rounds: bool = False,
         skip_feature_checks: bool = False,
+        review_mode: str | None = None,
     ) -> None:
         if not 1 <= attempts <= MAX_VISUAL_ATTEMPTS:
             raise ValueError("Visual validation attempts must be between 1 and 3")
@@ -681,6 +731,10 @@ class VisualValidationWorkflow:
         self.source_docs = source_docs
         self.attempts = attempts
         self.target_generator = target_generator
+        selected_mode = review_mode or ("legacy" if target_generator is not None else "checklist")
+        self.review_mode = visual_review_mode(selected_mode)
+        if self.review_mode == "legacy" and target_generator is None:
+            raise ValueError("Legacy visual review requires a target generator")
         self.reviewer_factory = reviewer_factory
         self.capture = capture or UnityVisualCapture(editor, timeout_seconds)
         self.repair_factory = repair_factory
@@ -698,12 +752,34 @@ class VisualValidationWorkflow:
         record_image: Callable[[str, bytes], ArtifactReference],
         allow_failed_game: bool = False,
     ) -> VisualValidationResult:
+        started_at = perf_counter()
         checklist, checklist_ids = load_visual_checklist(self.checklist_path)
         inventory = self._inventory(project_root)
-        target = self.target_generator.generate(request, logic)
-        target_reference = record_image("visual/target.png", target)
+        target: bytes | None = None
+        target_reference: ArtifactReference | None = None
+        target_seconds = 0.0
+        if self.review_mode == "legacy":
+            assert self.target_generator is not None
+            target_started = perf_counter()
+            target = self.target_generator.generate(request, logic)
+            target_reference = record_image("visual/target.png", target)
+            target_seconds = round(perf_counter() - target_started, 3)
         attempts: list[VisualValidationAttempt] = []
         model = "none"
+
+        def elapsed_times() -> dict[str, float]:
+            timings = [item["timing_seconds"] for item in attempts]
+            return {
+                "total": round(perf_counter() - started_at, 3),
+                "target_generation": target_seconds,
+                "initial_validation": initial_validation_seconds,
+                "capture": round(sum(item["capture"] for item in timings), 3),
+                "review": round(sum(item["review"] for item in timings), 3),
+                "repair_and_validation": round(
+                    sum(item["repair_and_validation"] for item in timings), 3
+                ),
+            }
+
         diagnostic_limitations = (
             [
                 "Upstream game validation did not pass. Visual results are diagnostic and "
@@ -713,6 +789,7 @@ class VisualValidationWorkflow:
             else []
         )
 
+        initial_validation_started = perf_counter()
         initial = self._hard_validation(
             project_root,
             workspace_root,
@@ -720,6 +797,7 @@ class VisualValidationWorkflow:
             request,
             allow_failed_game=allow_failed_game,
         )
+        initial_validation_seconds = round(perf_counter() - initial_validation_started, 3)
         if not initial.compile_passed or (
             not initial.feature_checklist_passed
             and not allow_failed_game
@@ -729,6 +807,7 @@ class VisualValidationWorkflow:
                 "report_version": "1.0.0",
                 "contract_version": request["contract_version"],
                 "mode": "enabled",
+                "review_mode": self.review_mode,
                 "status": "failed",
                 "model": model,
                 "max_attempts": self.attempts + 1,
@@ -737,12 +816,14 @@ class VisualValidationWorkflow:
                 "target_image": target_reference,
                 "scope": "diagnostic" if allow_failed_game else "validated_game",
                 "limitations": diagnostic_limitations,
+                "timing_seconds": elapsed_times(),
                 "summary": "Visual capture was blocked because compilation failed."
                 if not initial.compile_passed
                 else "Visual capture was blocked because feature checks failed.",
             }
 
         for repair_round in range(self.attempts + 1):
+            capture_started = perf_counter()
             current, _ = self.capture.capture(project_root)
             capture_name = (
                 "visual/initial.png"
@@ -750,6 +831,8 @@ class VisualValidationWorkflow:
                 else f"visual/vlm_round_{repair_round:02d}.png"
             )
             current_reference = record_image(capture_name, current)
+            capture_seconds = round(perf_counter() - capture_started, 3)
+            review_started = perf_counter()
             review, model = self.reviewer_factory().review(
                 target=target,
                 current=current,
@@ -758,6 +841,11 @@ class VisualValidationWorkflow:
                 request=request,
                 inventory=inventory,
             )
+            attempt_timing = {
+                "capture": capture_seconds,
+                "review": round(perf_counter() - review_started, 3),
+                "repair_and_validation": 0.0,
+            }
             attempt: VisualValidationAttempt = {
                 "attempt": repair_round,
                 "status": review["status"],
@@ -769,6 +857,7 @@ class VisualValidationWorkflow:
                 "modified_files": [],
                 "compile_passed": None,
                 "feature_checklist_passed": None,
+                "timing_seconds": attempt_timing,
             }
             attempts.append(attempt)
             if review["status"] == "passed":
@@ -777,6 +866,7 @@ class VisualValidationWorkflow:
                         "report_version": "1.0.0",
                         "contract_version": request["contract_version"],
                         "mode": "enabled",
+                        "review_mode": self.review_mode,
                         "status": "passed",
                         "model": model,
                         "max_attempts": self.attempts + 1,
@@ -785,6 +875,7 @@ class VisualValidationWorkflow:
                         "target_image": target_reference,
                         "scope": "diagnostic" if allow_failed_game else "validated_game",
                         "limitations": diagnostic_limitations,
+                        "timing_seconds": elapsed_times(),
                         "summary": (
                             f"Diagnostic visual validation passed after repair round "
                             f"{repair_round}."
@@ -797,6 +888,7 @@ class VisualValidationWorkflow:
             attempt["repair_directives"] = repair_directives
             if repair_round == self.attempts:
                 break
+            repair_started = perf_counter()
             try:
                 repair = self._repair(
                     project_root,
@@ -813,6 +905,8 @@ class VisualValidationWorkflow:
                 if self.force_all_rounds:
                     continue
                 break
+            finally:
+                attempt_timing["repair_and_validation"] = round(perf_counter() - repair_started, 3)
             attempt["modified_files"] = repair.modified_files
             attempt["compile_passed"] = repair.compile_passed
             attempt["feature_checklist_passed"] = repair.feature_checklist_passed
@@ -821,6 +915,7 @@ class VisualValidationWorkflow:
             "report_version": "1.0.0",
             "contract_version": request["contract_version"],
             "mode": "enabled",
+            "review_mode": self.review_mode,
             "status": "failed",
             "model": model,
             "max_attempts": self.attempts + 1,
@@ -829,6 +924,7 @@ class VisualValidationWorkflow:
             "target_image": target_reference,
             "scope": "diagnostic" if allow_failed_game else "validated_game",
             "limitations": diagnostic_limitations,
+            "timing_seconds": elapsed_times(),
             "summary": (
                 f"Diagnostic visual validation did not pass after {self.attempts} repair rounds."
                 if allow_failed_game
@@ -872,7 +968,7 @@ class VisualValidationWorkflow:
                     "VISUAL",
                     "시각 검증",
                     "failed",
-                    str(review.get("summary", "Visual target mismatch")),
+                    str(review.get("summary", "Visual checklist failure")),
                     "visual_validation",
                 )
             )
@@ -881,33 +977,147 @@ class VisualValidationWorkflow:
             f"{json.dumps(repair_directives, ensure_ascii=False)}\n\nVISUAL_REVIEW:\n"
             f"{json.dumps(review, ensure_ascii=False)}"
         )
-        if os.environ.get(VISUAL_PROVIDER_ENV, "").strip().lower() == "codex_cli":
+        if os.environ.get(VISUAL_PROVIDER_ENV, "codex_cli").strip().lower() == "codex_cli":
             plan = self._repair_with_codex(project_root, repair_context, snapshots)
         else:
             repair_ai = self.repair_factory()
             plan = repair_ai.repair(project_root, failures, repair_context)
-        validation = self._hard_validation(
-            project_root,
-            workspace_root,
-            draft,
-            request,
-            allow_failed_game=allow_failed_game,
+        rebuild_needed = self._scene_rebuild_needed(plan.target_files)
+        rebuild_files = (
+            VISUAL_SCENE_PATH,
+            Path("Assets/GameTemplate/Generated/AssetBindingReport.json"),
+            Path("Assets/GameTemplate/Generated/GameTemplateConfig.asset"),
+            Path("ProjectSettings/EditorBuildSettings.asset"),
         )
+        rebuild_snapshots = (
+            {
+                path: (project_root / path).read_bytes()
+                if (project_root / path).is_file()
+                else None
+                for path in rebuild_files
+            }
+            if rebuild_needed
+            else {}
+        )
+
+        def restore_repair() -> None:
+            for path in plan.target_files:
+                previous = snapshots.get(path)
+                if previous is not None:
+                    (project_root / path).write_text(previous, encoding="utf-8")
+            for path, previous in rebuild_snapshots.items():
+                target = project_root / path
+                if previous is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(previous)
+
+        try:
+            if rebuild_needed:
+                self._rebuild_scene(project_root)
+                print(
+                    "[VLM] 수정된 씬 생성 코드를 적용해 Bootstrap 씬을 다시 만들었습니다.",
+                    flush=True,
+                )
+            validation = self._hard_validation(
+                project_root,
+                workspace_root,
+                draft,
+                request,
+                allow_failed_game=allow_failed_game,
+            )
+        except Exception:
+            restore_repair()
+            raise
         if not validation.compile_passed or (
             not validation.feature_checklist_passed
             and not allow_failed_game
             and not self.skip_feature_checks
         ):
-            for path in plan.target_files:
-                previous = snapshots.get(path)
-                if previous is not None:
-                    (project_root / path).write_text(previous, encoding="utf-8")
+            restore_repair()
+        modified_files = list(plan.target_files)
+        if (
+            rebuild_needed
+            and validation.compile_passed
+            and (project_root / VISUAL_SCENE_PATH).is_file()
+            and (project_root / VISUAL_SCENE_PATH).read_bytes()
+            != rebuild_snapshots[VISUAL_SCENE_PATH]
+        ):
+            modified_files.append(VISUAL_SCENE_PATH.as_posix())
         return VisualRepairOutcome(
-            modified_files=list(plan.target_files),
+            modified_files=modified_files,
             compile_passed=validation.compile_passed,
             feature_checklist_passed=validation.feature_checklist_passed,
             log=validation.log,
         )
+
+    @staticmethod
+    def _scene_rebuild_needed(changed_files: tuple[str, ...]) -> bool:
+        return any(
+            path.startswith("Assets/GameTemplate/Editor/")
+            and path.endswith(".cs")
+            or path
+            in {
+                "Assets/GameTemplate/Generated/GameTemplateConfig.asset",
+                "Assets/GameTemplate/Generated/GenerationRequest.json",
+            }
+            for path in changed_files
+        )
+
+    def _rebuild_scene(self, project_root: Path) -> None:
+        """Apply visual-repair scene builder edits to the saved Unity scene."""
+        with tempfile.TemporaryDirectory(prefix="mainflow-visual-scene-rebuild-") as directory:
+            log_path = Path(directory) / "scene-rebuild.log"
+            timeout = int(os.environ.get(VISUAL_SCENE_REBUILD_TIMEOUT_ENV, "900"))
+            if timeout < 1:
+                raise ValueError(f"{VISUAL_SCENE_REBUILD_TIMEOUT_ENV} must be positive")
+            try:
+                completed = subprocess.run(
+                    [
+                        str(self.editor),
+                        "-batchmode",
+                        "-nographics",
+                        "-quit",
+                        "-projectPath",
+                        str(project_root),
+                        "-executeMethod",
+                        VISUAL_SCENE_BUILD_METHOD,
+                        "-logFile",
+                        str(log_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError(
+                    f"Visual repair scene rebuild could not finish: {error}"
+                ) from error
+            log = "\n".join(
+                part
+                for part in (
+                    completed.stdout,
+                    completed.stderr,
+                    log_path.read_text(encoding="utf-8", errors="replace")
+                    if log_path.is_file()
+                    else "",
+                )
+                if part
+            )
+            if (
+                completed.returncode != 0
+                or VISUAL_SCENE_BUILD_MARKER not in log
+                or not (project_root / VISUAL_SCENE_PATH).is_file()
+            ):
+                raise RuntimeError(
+                    "Visual repair scene rebuild failed "
+                    f"(exit={completed.returncode}, marker={VISUAL_SCENE_BUILD_MARKER in log}): "
+                    f"{log[-2000:]}"
+                )
 
     @staticmethod
     def _repair_with_codex(
@@ -949,6 +1159,8 @@ class VisualValidationWorkflow:
                     "Fix the visible Unity presentation problems in existing project files. "
                     "Do not change gameplay behavior, tests, Packages, or ProjectSettings. "
                     "Only edit existing files listed in the inventory below. "
+                    "If you edit Editor scene assembly code, the saved Bootstrap scene will be "
+                    "rebuilt before capture; do not also edit Bootstrap.unity in that repair. "
                     "Return a concise JSON summary.\n\n"
                     f"INVENTORY: {json.dumps(list(snapshots), ensure_ascii=False)}\n\n"
                     + repair_context
