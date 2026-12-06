@@ -818,6 +818,8 @@ class VisualValidationFinding(TypedDict):
     message: str
     recommendation: str
     suggested_files: list[str]
+    action: NotRequired[Literal["regenerate_asset", "adjust_placement"]]
+    asset_id: NotRequired[str]
 
 
 class VisualRepairDirective(TypedDict):
@@ -830,6 +832,8 @@ class VisualRepairDirective(TypedDict):
     target_files: list[str]
     protected_systems: list[str]
     evidence: NotRequired[list[str]]
+    action: NotRequired[Literal["regenerate_asset", "adjust_placement"]]
+    asset_id: NotRequired[str]
 
 
 class VisualValidationAttempt(TypedDict):
@@ -841,10 +845,14 @@ class VisualValidationAttempt(TypedDict):
     checklist_results: list[VisualChecklistResult]
     findings: list[VisualValidationFinding]
     repair_directives: NotRequired[list[VisualRepairDirective]]
+    regeneration_requests: NotRequired[list[VisualRepairDirective]]
+    placement_requests: NotRequired[list[VisualRepairDirective]]
+    regenerated_asset_ids: NotRequired[list[str]]
     modified_files: list[str]
     compile_passed: bool | None
     feature_checklist_passed: bool | None
     timing_seconds: NotRequired[dict[str, float]]
+    token_usage: NotRequired[dict[str, dict[str, int]]]
 
 
 class VisualQualityCriterionResult(TypedDict):
@@ -1120,11 +1128,15 @@ class VisualValidationAgentInput(TypedDict):
     game_logic_draft: ArtifactReference
     game_validation_result: ArtifactReference
     image_draft: NotRequired[ArtifactReference]
+    image_validation_result: NotRequired[ArtifactReference]
     integrated_game: NotRequired[ArtifactReference]
 
 
 class VisualValidationAgentOutput(TypedDict):
     visual_validation_result: ArtifactReference
+    image_draft: NotRequired[ArtifactReference]
+    image_validation_result: NotRequired[ArtifactReference]
+    integrated_game: NotRequired[ArtifactReference]
 
 
 class GameValidatorAIAgentInput(TypedDict):

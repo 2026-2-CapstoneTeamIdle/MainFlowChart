@@ -1,6 +1,6 @@
 # Visual Validation Manager
 
-버전: 2.0.0
+버전: 2.1.0
 
 ## 기본 동작: Checklist 평가
 
@@ -14,12 +14,17 @@
 4. VLM이 각 VC 항목의 `passed`·`failed`·`unverifiable`, 0~100점, 짧은 근거,
    최대 3개 finding과 수정 제안을 반환한다. 정지 화면으로 확인할 수 없는 동작은
    `unverifiable`이며 기능 검증을 대신하지 않는다.
-5. finding은 기존 `VisualRepairDirective`로 정규화하고 파일 수정 계층에 전달한다.
-   VLM 판독 자체에는 파일 쓰기 권한이 없다.
-6. 수정 계층이 Unity 파일을 바꾼다. 씬 생성 코드를 고쳤으면 VLM 경로에서만
+5. finding을 `regenerate_asset`(이미지 재생성)과 `adjust_placement`(배치·표시 수정)로
+   분리한다. 전자는 기존 이미지 요청서의 `asset_id`를 반드시 지정한다. 이미지 옵션이
+   꺼져 있거나 실제 이미지 백엔드가 없으면 재생성을 실패로 기록한다.
+6. 두 요청이 함께 있으면 **이미지 재생성 → Unity 에셋 재적용·씬 갱신 → 배치 수정**
+   순서로 실행한다. 이미지는 기존 `MAINFLOW_IMAGE_BACKEND`로 생성하며 새 PNG와
+   이미지 검증·바인딩 결과를 해당 프로젝트에 저장한다. 이미지를 새로 생성하지 않아도
+   되는 문제는 Unity 파일 수정 계층으로만 전달한다. VLM 판독 자체에는 파일 쓰기 권한이 없다.
+7. 수정 계층이 Unity 파일을 바꾼다. 씬 생성 코드를 고쳤으면 VLM 경로에서만
    `Bootstrap.unity`를 다시 생성한다. 컴파일과 활성화된 기능 체크리스트를 재검증하고
    실패한 수정은 되돌린다.
-7. 새 화면을 캡처·평가한다. 수정은 최대 3회이며 `initial.png`,
+8. 새 화면을 캡처·평가한다. 수정은 최대 3회이며 `initial.png`,
    `vlm_round_01.png`~`vlm_round_03.png`를 남길 수 있다. 통과하면 일찍 종료한다.
 
 `passed`는 **80점 이상**, `error` finding 없음, 필수 VC 항목 모두 통과가 필요하다.
@@ -58,11 +63,22 @@ uv run --locked python -m mainflow.run_flow `
   finding, `repair_directives`, 수정 파일, 검증 상태, 선택적 `timing_seconds`
 - `validation/visual/initial.png`: 수정 전 실제 Unity 화면
 - `validation/visual/vlm_round_01.png`~`vlm_round_03.png`: 각 수정 뒤 실제 화면
+- `validation/visual/capture_runs/{run_id}/`: Unity Play Mode 캡처 테스트의 `results.xml`,
+  `capture.log`, 원본 캡처를 보존한다. 캡처가 실패해도 테스트 실패 원인을 확인할 수 있다.
+- `validation/visual/scene_rebuild_*.log`: 씬 생성 코드 수정 후 Unity 재생성 로그. Windows에서
+  Editor가 로그를 잠시 점유해도 임시 디렉터리 삭제 오류로 수정이 중단되지 않도록 보존한다.
+- `generated/images/visual_repair/round_XX/`: 회차별 재생성 PNG와 해당 스프라이트 시트.
+- `validation/visual/round_XX/`: 재생성 후 이미지 초안·검증 결과의 불변 스냅샷.
+- `game/asset_binding_manifest_visual.json`, `game/integrated_game_visual.json`:
+  재생성된 이미지를 반영한 통합 계약과 Unity 프로젝트 바인딩.
 - `target_image`: 기존 계약과의 호환을 위해 필드는 유지하지만 기본 모드에서는 `null`
 
 `timing_seconds.review`는 VLM 판독 시간이고, `repair_and_validation`은 Codex 수정,
 Unity 씬 재생성·컴파일·활성화된 기능 검증 시간이다. 전체 검증 시간에는 캡처와 초기
 검증도 포함한다.
+Codex CLI를 사용하면 각 회차의 `token_usage.review`와 `token_usage.repair`에
+입력·캐시 입력·출력·추론 출력·전체 토큰 수를 기록한다. CLI가 사용량을 반환하지 않으면
+추정치를 넣지 않고 해당 필드를 생략한다.
 
 ## Legacy: 목표 이미지 비교
 

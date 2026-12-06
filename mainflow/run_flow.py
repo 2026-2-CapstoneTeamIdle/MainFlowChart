@@ -232,6 +232,7 @@ def main() -> int:
         else "0"
     )
     if arguments.configurable_generate:
+        os.environ["MAINFLOW_IMAGE_ASSETS_ENABLED"] = "0" if arguments.skip_image_assets else "1"
         os.environ["MAINFLOW_IMPLEMENT_FROM_CHECKLIST"] = "1"
         os.environ["MAINFLOW_FEATURE_CHECKLIST_RETRIES"] = str(arguments.feature_validation_retries)
         os.environ["MAINFLOW_FEATURE_CHECKLIST_AGENT_REPAIRS"] = "0"
@@ -249,6 +250,7 @@ def main() -> int:
         arguments.game_builder or os.environ.get("MAINFLOW_GAME_BUILDER")
     )
     if arguments.game_test:
+        os.environ["MAINFLOW_IMAGE_ASSETS_ENABLED"] = "0"
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1"
     elif arguments.visual_validation is not None:
         os.environ["MAINFLOW_VISUAL_VALIDATION"] = "1" if arguments.visual_validation else "0"

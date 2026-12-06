@@ -17,11 +17,17 @@
 9. `visual_validation_result.review_mode`의 기본값은 `checklist`다. 이 모드에서는
    Unity 캡처 한 장을 사용자 입력과 시각 체크리스트로 평가하고 `target_image=null`이다.
    `legacy`에서만 검증 전용 목표 이미지를 만들며, 게임 에셋 적용 계약과 분리한다.
-10. VLM finding은 파일 쓰기 권한이 없는 `VisualRepairDirective`로 정규화한다. 제안 경로는
-    수정 가능 inventory와 일치할 때만 전달하며, 실제 파일 수정은 상위 repair 계층이 수행한다.
+10. VLM finding은 `action=regenerate_asset`(기존 이미지 요청서의 `asset_id` 필수) 또는
+    `action=adjust_placement`로 분리한다. 재생성 요청을 먼저 기존 이미지 백엔드·Unity
+    적용 계층에 전달하고, 다음으로 배치 수정 요청을 파일 repair 계층에 전달한다.
+    제안 경로는 수정 가능 inventory와 일치할 때만 전달하며 VLM 판독 자체는 파일을 쓰지 않는다.
 11. 시각 검증 결과의 선택적 `timing_seconds`는 초 단위 경과 시간이다. 전체 보고서에는
     `total`, `target_generation`, `initial_validation`, `capture`, `review`,
     `repair_and_validation`을, 각 attempt에는 마지막 세 항목을 기록한다.
+12. Codex CLI를 쓴 시각 검증 attempt는 선택적 `token_usage.review`와
+    `token_usage.repair`를 기록한다. 각 값은 `input_tokens`, `cached_input_tokens`,
+    `output_tokens`, `reasoning_output_tokens`, `total_tokens`를 가진다. CLI가 사용량을
+    반환하지 않으면 해당 항목을 생략하며, 캐시 입력은 입력 토큰에 이미 포함된다.
 
 ## 사용자 입력 계약
 
@@ -191,7 +197,7 @@ Play Mode 검증은 `UNITY_PLAYTEST_METRICS` JSON 로그로 완료 여부, 경�
 | `validate_image` | 요청, 이미지 에셋 요청, 이미지 draft, 선택적 에셋 기준 | `image_validation_result` | validation 결과. 별도 기준이 없으면 기본 기준 사용 |
 | `validate_sound` | 요청, 사운드 에셋 요청, 사운드 draft, 선택적 에셋 기준 | `sound_validation_result` | validation 결과. 별도 기준이 없으면 기본 기준 사용 |
 | `apply_assets_to_game` | 세 draft와 이미지·사운드 검증 결과 | `integrated_game` | 통합 게임 |
-| `visual_validation` | 요청·LogicAnalysis·게임 draft·게임 검증, 운영 그래프에서는 통합 게임 | `visual_validation_result` | 실제 Unity 캡처, VC별 VLM 판정·점수·`repair_directives`·수정 기록. `target_image`는 기본 `null`, Legacy에서만 참조. 선택적으로 읽기 전용 Visual Quality JSON·HTML 참조 포함 |
+| `visual_validation` | 요청·LogicAnalysis·게임 draft·게임 검증, 운영 그래프에서는 통합 게임 | `visual_validation_result`, 이미지 재생성 시 `image_draft`·`image_validation_result`·`integrated_game` | 실제 Unity 캡처, VC별 VLM 판정·점수·`regeneration_requests`·`placement_requests`·수정 기록. `target_image`는 기본 `null`, Legacy에서만 참조. 선택적으로 읽기 전용 Visual Quality JSON·HTML 참조 포함 |
 | `final_validation` | `parsed_request`, `logic_analysis`, 게임 draft, 게임·이미지·사운드·시각 검증 결과, 통합 게임 | `final_validation_result` | 최종 검증 결과와 통과한 Unity 프로젝트 ZIP |
 | `game_quality_validator` | 전체 요구사항, draft, 게임·이미지·사운드·시각·최종 검증 결과, 통합 게임 | `game_validator_ai_result` | 독립 AI 품질 평가. Visual Quality의 구조화 요청은 Codex/Claude 파일 수정 계층으로 승격 가능 |
 

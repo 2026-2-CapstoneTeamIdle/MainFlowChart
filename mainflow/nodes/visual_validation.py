@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 from pathlib import Path
 from typing import cast
 
+from game_pipeline import UnityProjectGenerator
 from game_pipeline.unity_project_validator import UnityProjectValidator
 from game_pipeline.visual_quality_report import (
     DEFAULT_VISUAL_QUALITY_MODEL,
@@ -279,7 +281,98 @@ def visual_validation_node(
         allow_failed_game=allow_failed_game,
     )
     _attach_quality_report(result, quality_report)
-    return _write_result(manager, project_id, result)
+    try:
+        asset_patch = _reconcile_regenerated_images(manager, state, result)
+    except Exception as error:  # noqa: BLE001 - keep VLM evidence when asset reconciliation fails
+        result["status"] = "failed"
+        result["summary"] += f" Asset reconciliation failed: {type(error).__name__}: {error}"
+        asset_patch = {}
+    return {**_write_result(manager, project_id, result), **asset_patch}
+
+
+def _reconcile_regenerated_images(
+    manager: ArtifactManager,
+    state: VisualValidationAgentInput,
+    result: VisualValidationResult,
+) -> VisualValidationAgentOutput:
+    """Publish the replacement selection and updated Unity package to downstream nodes."""
+
+    if not any(attempt.get("regenerated_asset_ids") for attempt in result["attempts"]):
+        return {}
+    project_id = state["project_id"]
+    project_root = manager.ensure_project(project_id)
+    rounds = sorted((project_root / "validation/visual").glob("round_*/image_draft.json"))
+    if not rounds:
+        raise FileNotFoundError("Regenerated image draft is missing")
+    draft = manager.write_json(
+        project_id,
+        "image",
+        "visual_repair/image_draft_final.json",
+        json.loads(rounds[-1].read_text(encoding="utf-8")),
+        producer="visual_validation",
+    )
+    validation = manager.write_json(
+        project_id,
+        "validation",
+        "visual/image_validation_final.json",
+        json.loads(rounds[-1].with_name("image_validation.json").read_text(encoding="utf-8")),
+        producer="visual_validation",
+    )
+    patch: VisualValidationAgentOutput = {
+        "image_draft": draft,
+        "image_validation_result": validation,
+    }
+    integrated_reference = state.get("integrated_game")
+    if integrated_reference is None:
+        return patch
+    integrated = manager.read_json(integrated_reference)
+    manifest_path = (
+        project_root / "game/unity_project/Assets/GameTemplate/Generated/AssetBindingManifest.json"
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_reference = manager.write_json(
+        project_id,
+        "game",
+        "asset_binding_manifest_visual.json",
+        manifest,
+        producer="visual_validation",
+    )
+    old_manifest = integrated.get("asset_binding_manifest")
+    old_entry = integrated.get("entry_artifact")
+    integrated["game_artifacts"] = [
+        item
+        for item in integrated["game_artifacts"]
+        if item["artifact_id"]
+        not in {ref["artifact_id"] for ref in (old_manifest, old_entry) if ref is not None}
+    ]
+    integrated["game_artifacts"].append(manifest_reference)
+    integrated["asset_binding_manifest"] = manifest_reference
+    integrated["applied_image_asset_ids"] = [
+        entry["asset_id"] for entry in manifest["entries"] if entry["asset_type"] == "image"
+    ]
+    integrated["suppressed_placeholder_image_asset_ids"] = manifest.get(
+        "suppressed_placeholder_image_asset_ids", []
+    )
+    if old_entry is not None:
+        archive = manager.write_bytes(
+            project_id,
+            "game",
+            "visual_integrated_unity_project.zip",
+            UnityProjectGenerator().create_archive(project_root / "game/unity_project"),
+            producer="visual_validation",
+            media_type="application/zip",
+        )
+        integrated["entry_artifact"] = archive
+        integrated["game_artifacts"].append(archive)
+    integrated["notes"].append("VLM 요청으로 이미지를 재생성하고 Unity 바인딩을 갱신함")
+    patch["integrated_game"] = manager.write_json(
+        project_id,
+        "game",
+        "integrated_game_visual.json",
+        integrated,
+        producer="visual_validation",
+    )
+    return patch
 
 
 def run_visual_quality_report(

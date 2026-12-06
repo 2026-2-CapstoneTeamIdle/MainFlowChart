@@ -1,0 +1,32 @@
+{
+  "command": [
+    "C:\\Users\\이수찬\\Desktop\\Idle_capstone\\.venv\\Scripts\\python.exe",
+    "-m",
+    "mainflow.run_flow",
+    "--configurable-generate",
+    "--skip-feature-validation",
+    "--visual-validation",
+    "--visual-repair-rounds",
+    "3",
+    "--game-builder",
+    "codex-cli",
+    "--request-file",
+    "C:\\Users\\이수찬\\Desktop\\Idle_capstone\\workspace\\visual_experiments\\20261207_01\\request.json",
+    "--result-file",
+    "C:\\Users\\이수찬\\Desktop\\Idle_capstone\\workspace\\visual_experiments\\20261207_01\\result.json",
+    "--quiet-result"
+  ],
+  "started_at": "2026-12-06T15:31:09.377218+00:00",
+  "feature_validation": false,
+  "image_assets": true,
+  "sound_assets": true,
+  "visual_repair_limit": 3,
+  "visual_review_mode": "checklist",
+  "image_backend": "openai",
+  "image_model": "gpt-image-2.5-sunburst",
+  "vlm_provider": "codex_cli",
+  "force_rounds": false,
+  "finished_at": "2026-12-06T15:59:32.377855+00:00",
+  "elapsed_seconds": 1703.0,
+  "exit_code": 1
+}

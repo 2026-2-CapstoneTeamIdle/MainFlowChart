@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import json
+import io
 import tempfile
 import unittest
 import base64
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from PIL import Image
+
 from game_pipeline.feature_checklist_validation import RepairPlan
+from game_pipeline.visual_asset_regeneration import regenerate_visual_assets
 from game_pipeline.visual_validation import (
     MAX_VISUAL_ATTEMPTS,
+    VISUAL_SCENE_BUILD_MARKER,
+    UnityVisualCapture,
+    _codex_token_usage,
     VisualRepairOutcome,
     VisualValidationWorkflow,
     VisualVLMReviewer,
@@ -24,6 +31,7 @@ from mainflow.ArtifactManager import ArtifactManager
 from mainflow.contracts import CONTRACT_VERSION
 from mainflow.nodes.visual_validation import (
     RunNodeLLMVisualTargetGenerator,
+    _reconcile_regenerated_images,
     visual_validation_node,
 )
 from MCP import ImageRunResult
@@ -79,6 +87,75 @@ class _Repair:
 
 
 class VisualValidationTest(unittest.TestCase):
+    def test_failed_unity_capture_retains_test_xml_and_log(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "20261207_01/game/unity_project"
+            project.mkdir(parents=True)
+
+            def fake_unity(arguments, **_kwargs):
+                Path(arguments[arguments.index("-testResults") + 1]).write_text(
+                    "<test-run failed='1'/>", encoding="utf-8"
+                )
+                Path(arguments[arguments.index("-logFile") + 1]).write_text(
+                    "capture failed", encoding="utf-8"
+                )
+                return MagicMock(returncode=2, stdout="", stderr="")
+
+            with patch("game_pipeline.visual_validation.subprocess.run", side_effect=fake_unity):
+                with self.assertRaisesRegex(RuntimeError, "Unity visual capture failed"):
+                    UnityVisualCapture(Path(directory) / "Unity.exe", 10).capture(project)
+            runs = list((project.parents[1] / "validation/visual/capture_runs").iterdir())
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(
+                (runs[0] / "results.xml").read_text(encoding="utf-8"), "<test-run failed='1'/>"
+            )
+            self.assertIn("capture failed", (runs[0] / "capture.log").read_text(encoding="utf-8"))
+
+    def test_scene_rebuild_keeps_log_outside_temporary_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "game" / "unity_project"
+            scene = project / "Assets/Scenes/Bootstrap.unity"
+            scene.parent.mkdir(parents=True)
+            scene.write_text("scene", encoding="utf-8")
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=root / "Visual Checklist.md",
+                source_docs=root,
+                attempts=1,
+                capture=_Capture(),
+            )
+
+            def fake_unity(arguments, **_kwargs):
+                log_path = Path(arguments[arguments.index("-logFile") + 1])
+                log_path.write_text(VISUAL_SCENE_BUILD_MARKER, encoding="utf-8")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch("game_pipeline.visual_validation.subprocess.run", side_effect=fake_unity):
+                workflow._rebuild_scene(project)
+            logs = list((root / "validation/visual").glob("scene_rebuild_*.log"))
+            self.assertEqual(len(logs), 1)
+            self.assertIn(VISUAL_SCENE_BUILD_MARKER, logs[0].read_text(encoding="utf-8"))
+
+    def test_codex_vlm_token_usage_is_recorded_from_completed_turn(self) -> None:
+        usage = _codex_token_usage(
+            (
+                {"type": "item.completed", "item": {}},
+                {
+                    "type": "turn.completed",
+                    "usage": {
+                        "input_tokens": 120,
+                        "cached_input_tokens": 20,
+                        "output_tokens": 30,
+                        "reasoning_output_tokens": 10,
+                    },
+                },
+            )
+        )
+        self.assertEqual(usage["total_tokens"], 150)
+        self.assertEqual(usage["cached_input_tokens"], 20)
+
     def test_codex_vlm_receives_only_current_capture_in_checklist_mode(self) -> None:
         ids = ("VC01",)
         response = {
@@ -110,6 +187,10 @@ class VisualValidationTest(unittest.TestCase):
         self.assertEqual(model, "codex-vision-test")
         self.assertEqual(len(runner.run.call_args.kwargs["image_paths"]), 1)
         self.assertIn("single attached image", runner.run.call_args.kwargs["prompt"])
+        self.assertIn("regenerate_asset|adjust_placement", runner.run.call_args.kwargs["prompt"])
+        finding_schema = runner.run.call_args.kwargs["schema"]["properties"]["findings"]["items"]
+        self.assertIn("action", finding_schema["required"])
+        self.assertIn("asset_id", finding_schema["required"])
 
     def test_codex_vlm_receives_both_images_without_local_provider(self) -> None:
         ids = tuple(f"VC{index:02d}" for index in range(1, 14))
@@ -613,6 +694,336 @@ class VisualValidationTest(unittest.TestCase):
         self.assertEqual(directives[0]["category"], "ui_text")
         self.assertEqual(directives[0]["target_files"], ["Assets/UI.cs"])
         self.assertIn("Collider and Rigidbody geometry", directives[0]["protected_systems"])
+
+    def test_regeneration_runs_before_placement_when_both_are_requested(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "20261206_01"
+            request_path = workspace / "game/asset_requests/image_asset_request.json"
+            request_path.parent.mkdir(parents=True)
+            request_path.write_text(
+                json.dumps(
+                    {
+                        "assets": [
+                            {
+                                "asset_id": "stage_background",
+                                "asset_type": "image",
+                                "purpose": "background",
+                                "description": "repeatable ground",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            project = workspace / "game/unity_project"
+            generated = project / "Assets/GameTemplate/Generated"
+            generated.mkdir(parents=True)
+            (generated / "layout.json").write_text("{}", encoding="utf-8")
+            checklist = root / "Visual Checklist.md"
+            checklist.write_text("| VC11 | yes | tile | pass |", encoding="utf-8")
+            statuses = ["needs_revision", "passed"]
+            calls: list[str] = []
+
+            class Reviewer:
+                def review(self, **_kwargs):
+                    status = statuses.pop(0)
+                    return (
+                        {
+                            "status": status,
+                            "score": 90 if status == "passed" else 40,
+                            "summary": status,
+                            "checklist_results": [],
+                            "findings": []
+                            if status == "passed"
+                            else [
+                                {
+                                    "severity": "error",
+                                    "criterion_id": "VC11",
+                                    "message": "background seams",
+                                    "recommendation": "draw seamless background",
+                                    "suggested_files": [],
+                                    "action": "regenerate_asset",
+                                    "asset_id": "stage_background",
+                                },
+                                {
+                                    "severity": "warning",
+                                    "criterion_id": "VC11",
+                                    "message": "background too large",
+                                    "recommendation": "reduce renderer scale",
+                                    "suggested_files": [
+                                        "Assets/GameTemplate/Generated/layout.json"
+                                    ],
+                                    "action": "adjust_placement",
+                                    "asset_id": "",
+                                },
+                            ],
+                        },
+                        "test-vlm",
+                    )
+
+            workflow = VisualValidationWorkflow(
+                editor=root / "Unity.exe",
+                timeout_seconds=10,
+                checklist_path=checklist,
+                source_docs=root,
+                attempts=1,
+                reviewer_factory=Reviewer,
+                capture=_Capture(),
+            )
+            workflow._hard_validation = lambda *args, **kwargs: VisualRepairOutcome(  # type: ignore[method-assign]
+                [], True, True, "ok"
+            )
+            workflow._rebuild_scene = lambda *_args: calls.append("rebuild")  # type: ignore[method-assign]
+
+            def repair(*args, **kwargs):
+                calls.append("placement")
+                self.assertEqual(len(args[5]), 1)
+                self.assertEqual(args[5][0]["action"], "adjust_placement")
+                return VisualRepairOutcome([], True, True, "ok")
+
+            workflow._repair = repair  # type: ignore[method-assign]
+
+            def regenerate(_root, directives, _round):
+                calls.append("regenerate")
+                self.assertEqual([item["asset_id"] for item in directives], ["stage_background"])
+                return ["stage_background"]
+
+            with (
+                patch("game_pipeline.visual_validation.regenerate_visual_assets", regenerate),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "MAINFLOW_IMAGE_BACKEND": "openai",
+                        "MAINFLOW_IMAGE_ASSETS_ENABLED": "1",
+                        "MAINFLOW_APPLY_IMAGE_ASSETS": "on",
+                    },
+                ),
+            ):
+                result = workflow.run(
+                    project_root=project,
+                    workspace_root=workspace,
+                    request={"contract_version": CONTRACT_VERSION},
+                    logic={"features": []},
+                    draft={"status": "generated"},
+                    record_image=lambda name, _content: {
+                        "artifact_id": name,
+                        "project_id": workspace.name,
+                    },
+                )
+            self.assertEqual(calls, ["regenerate", "rebuild", "placement"])
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(result["attempts"][0]["regenerated_asset_ids"], ["stage_background"])
+
+    def test_visual_asset_regeneration_uses_existing_backend_and_rebinds_image(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = ArtifactManager(directory)
+            project_id = manager.create_project(sequence=1)
+            workspace = manager.ensure_project(project_id)
+            project = workspace / "game/unity_project"
+            version = project / "ProjectSettings/ProjectVersion.txt"
+            version.parent.mkdir(parents=True)
+            version.write_text("m_EditorVersion: 6000.0.71f1", encoding="utf-8")
+            manifest = project / "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "binding_version": "1.0.0",
+                        "contract_version": CONTRACT_VERSION,
+                        "image_style": "Pixel Art",
+                        "entries": [],
+                        "missing_required_asset_ids": ["player_icon"],
+                        "suppressed_placeholder_image_asset_ids": [],
+                        "warnings": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manager.write_json(
+                project_id,
+                "game",
+                "asset_requests/image_asset_request.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "request_id": "image-request",
+                    "source_design_id": "design",
+                    "game_title": "Test",
+                    "genre": "Platformer",
+                    "asset_type": "image",
+                    "image_style": "Pixel Art",
+                    "mood_style": "Fantasy",
+                    "viewpoint": "사이드뷰",
+                    "reference_image": None,
+                    "output_directory": "generated/images",
+                    "assets": [
+                        {
+                            "asset_id": "player_icon",
+                            "asset_type": "image",
+                            "purpose": "player icon",
+                            "description": "blue player face",
+                            "required": True,
+                            "suggested_filename": "player_icon.png",
+                            "unity_binding_key": "player_icon",
+                            "generation_spec": {
+                                "kind": "ui",
+                                "width": 4,
+                                "height": 4,
+                                "transparent": False,
+                                "sprite_mode": "single",
+                                "pixels_per_unit": 16,
+                            },
+                        }
+                    ],
+                },
+                producer="test",
+            )
+            manager.write_json(
+                project_id,
+                "image",
+                "image_draft.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "draft_id": "image-draft",
+                    "status": "failed",
+                    "assets": [],
+                    "missing_required_asset_ids": ["player_icon"],
+                    "notes": ["generator=test"],
+                },
+                producer="test",
+            )
+            manager.write_json(
+                project_id,
+                "validation",
+                "image_validation_result.json",
+                {
+                    "contract_version": CONTRACT_VERSION,
+                    "status": "failed",
+                    "checks": [
+                        {
+                            "criterion_id": "image-plan-complete",
+                            "passed": False,
+                            "message": "failed",
+                        }
+                    ],
+                    "issues": [
+                        {
+                            "code": "image-plan-complete",
+                            "severity": "error",
+                            "message": "missing",
+                            "target_id": "player_icon",
+                        }
+                    ],
+                    "validated_asset_ids": [],
+                    "validated_assets": {
+                        "manifest_version": "1.0.0",
+                        "contract_version": CONTRACT_VERSION,
+                        "assets": [],
+                    },
+                },
+                producer="test",
+            )
+
+            assert_in = self.assertIn
+
+            class Generator:
+                name = "test-image-backend"
+
+                def generate(self, request):
+                    assert_in("blue player face", request.prompt)
+                    assert_in("make the face readable", request.prompt)
+                    output = io.BytesIO()
+                    Image.new("RGBA", (4, 4), (0, 0, 255, 255)).save(output, format="PNG")
+                    return output.getvalue()
+
+            generator = Generator()
+            applied = regenerate_visual_assets(
+                workspace,
+                [
+                    {
+                        "asset_id": "player_icon",
+                        "required_change": "make the face readable",
+                    }
+                ],
+                1,
+                generator=generator,
+            )
+            self.assertEqual(applied, ["player_icon"])
+            self.assertTrue(
+                (
+                    project / "Assets/GameTemplate/Generated/AppliedAssets/Images/player_icon.png"
+                ).is_file()
+            )
+            updated = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(updated["entries"][0]["asset_id"], "player_icon")
+            self.assertEqual(updated["missing_required_asset_ids"], [])
+
+    def test_reconciliation_publishes_new_image_selection_and_unity_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = ArtifactManager(directory)
+            project_id = manager.create_project(sequence=1)
+            workspace = manager.ensure_project(project_id)
+            manifest = {
+                "binding_version": "1.0.0",
+                "contract_version": CONTRACT_VERSION,
+                "image_style": "Pixel Art",
+                "entries": [
+                    {"asset_id": "player_icon", "asset_type": "image"},
+                    {"asset_id": "theme", "asset_type": "sound"},
+                ],
+                "missing_required_asset_ids": [],
+                "warnings": [],
+            }
+            manifest_path = (
+                workspace
+                / "game/unity_project/Assets/GameTemplate/Generated/AssetBindingManifest.json"
+            )
+            manifest_path.parent.mkdir(parents=True)
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            old_manifest = manager.write_json(
+                project_id, "game", "asset_binding_manifest.json", {"entries": []}, producer="test"
+            )
+            integrated = manager.write_json(
+                project_id,
+                "game",
+                "integrated_game.json",
+                {
+                    "status": "integrated",
+                    "entry_artifact": None,
+                    "game_artifacts": [old_manifest],
+                    "asset_binding_manifest": old_manifest,
+                    "applied_image_asset_ids": [],
+                    "applied_sound_asset_ids": ["theme"],
+                    "notes": [],
+                },
+                producer="test",
+            )
+            manager.write_json(
+                project_id,
+                "validation",
+                "visual/round_01/image_draft.json",
+                {"assets": [{"asset_id": "player_icon"}]},
+                producer="test",
+            )
+            manager.write_json(
+                project_id,
+                "validation",
+                "visual/round_01/image_validation.json",
+                {"status": "passed", "validated_asset_ids": ["player_icon"]},
+                producer="test",
+            )
+            patch_result = _reconcile_regenerated_images(
+                manager,
+                {"project_id": project_id, "integrated_game": integrated},
+                {"attempts": [{"regenerated_asset_ids": ["player_icon"]}]},
+            )
+            updated_game = manager.read_json(patch_result["integrated_game"])
+            self.assertEqual(updated_game["applied_image_asset_ids"], ["player_icon"])
+            self.assertEqual(manager.read_json(updated_game["asset_binding_manifest"]), manifest)
+            self.assertEqual(
+                manager.read_json(patch_result["image_validation_result"])["status"],
+                "passed",
+            )
 
     def test_vlm_cannot_pass_with_failed_required_criterion(self) -> None:
         results = [

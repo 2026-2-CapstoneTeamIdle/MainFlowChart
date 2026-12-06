@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep, time_ns
 from typing import Any, Protocol, cast
 
 from PIL import Image
@@ -27,6 +27,10 @@ from game_pipeline.feature_checklist_validation import (
     RepairPlan,
 )
 from game_pipeline.unity_project_validator import UnityProjectValidator
+from game_pipeline.visual_asset_regeneration import (
+    image_asset_catalog,
+    regenerate_visual_assets,
+)
 from mainflow.contracts import (
     ArtifactReference,
     GameLogicDraft,
@@ -130,6 +134,33 @@ def _strict_json(text: str) -> dict[str, Any]:
     return cast(dict[str, Any], payload)
 
 
+def _codex_token_usage(events: tuple[dict[str, Any], ...]) -> dict[str, int] | None:
+    """Collect actual CLI usage before its temporary audit directory is removed."""
+
+    if not isinstance(events, (tuple, list)):
+        return None
+    totals = {
+        "input_tokens": 0,
+        "cached_input_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_output_tokens": 0,
+    }
+    found = False
+    for event in events:
+        if event.get("type") != "turn.completed" or not isinstance(event.get("usage"), dict):
+            continue
+        usage = event["usage"]
+        for key in totals:
+            value = usage.get(key)
+            if isinstance(value, int) and value >= 0:
+                totals[key] += value
+                found = True
+    if not found:
+        return None
+    totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+    return totals
+
+
 def _codex_visual_review_schema(checklist_ids: tuple[str, ...]) -> dict[str, Any]:
     """Constrain Codex image review to the compact visual checklist contract."""
 
@@ -165,8 +196,13 @@ def _codex_visual_review_schema(checklist_ids: tuple[str, ...]) -> dict[str, Any
                         "problem": {"type": "string"},
                         "fix": {"type": "string"},
                         "files": {"type": "array", "items": {"type": "string"}},
+                        "action": {
+                            "type": "string",
+                            "enum": ["regenerate_asset", "adjust_placement"],
+                        },
+                        "asset_id": {"type": "string"},
                     },
-                    "required": ["sev", "id", "problem", "fix", "files"],
+                    "required": ["sev", "id", "problem", "fix", "files", "action", "asset_id"],
                     "additionalProperties": False,
                 },
             },
@@ -176,7 +212,9 @@ def _codex_visual_review_schema(checklist_ids: tuple[str, ...]) -> dict[str, Any
     }
 
 
-def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> list[dict[str, Any]]:
+def analyze_visual_findings(
+    review: dict[str, Any], inventory: list[str], asset_ids: set[str] | None = None
+) -> list[dict[str, Any]]:
     """Turn untrusted VLM findings into bounded requests for the file repair layer."""
 
     categories = {
@@ -185,6 +223,7 @@ def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> lis
         "VC13": "ui_text",
     }
     inventory_set = set(inventory)
+    asset_ids = asset_ids or set()
     directives: list[dict[str, Any]] = []
     for index, finding in enumerate(review.get("findings", []), start=1):
         if not isinstance(finding, dict):
@@ -196,6 +235,12 @@ def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> lis
         target_files = [
             path for path in suggested_files if isinstance(path, str) and path in inventory_set
         ]
+        action = str(finding.get("action", "adjust_placement"))
+        if action not in {"regenerate_asset", "adjust_placement"}:
+            raise ValueError(f"Unknown visual repair action: {action}")
+        asset_id = str(finding.get("asset_id", "")).strip()
+        if action == "regenerate_asset" and asset_id not in asset_ids:
+            raise ValueError(f"VLM requested an unknown image asset ID: {asset_id}")
         directives.append(
             {
                 "directive_id": f"VR{index:02d}",
@@ -205,6 +250,8 @@ def analyze_visual_findings(review: dict[str, Any], inventory: list[str]) -> lis
                 "problem": str(finding.get("message", "")).strip(),
                 "required_change": str(finding.get("recommendation", "")).strip(),
                 "target_files": list(dict.fromkeys(target_files)),
+                "action": action,
+                "asset_id": asset_id if action == "regenerate_asset" else "",
                 "protected_systems": [
                     "root gameplay Transform",
                     "Collider and Rigidbody geometry",
@@ -253,7 +300,9 @@ class VisualVLMReviewer:
         request: ParsedRequest,
         inventory: list[str],
         target: bytes | None = None,
+        asset_catalog: list[dict[str, str]] | None = None,
     ) -> tuple[dict[str, Any], str]:
+        self.last_token_usage: dict[str, int] | None = None
         provider_name = os.environ.get(VISUAL_PROVIDER_ENV, "codex_cli")
         if provider_name.strip().lower() == "codex_cli":
             return self._review_with_codex(
@@ -263,6 +312,7 @@ class VisualVLMReviewer:
                 checklist_ids=checklist_ids,
                 request=request,
                 inventory=inventory,
+                asset_catalog=asset_catalog,
             )
         if provider_name.strip().lower() in {"vast", "vastai", "vast.ai", "vllm"}:
             from VastAI.settings import load_vastai_settings
@@ -301,6 +351,7 @@ class VisualVLMReviewer:
                             checklist_ids,
                             request,
                             inventory,
+                            asset_catalog=asset_catalog,
                             legacy=target is not None,
                         ),
                     }
@@ -373,6 +424,7 @@ class VisualVLMReviewer:
         request: ParsedRequest,
         inventory: list[str],
         target: bytes | None = None,
+        asset_catalog: list[dict[str, str]] | None = None,
     ) -> tuple[dict[str, Any], str]:
         from dataclasses import replace
 
@@ -405,6 +457,7 @@ class VisualVLMReviewer:
                         checklist_ids,
                         request,
                         inventory,
+                        asset_catalog=asset_catalog,
                         legacy=target is not None,
                     )
                 ),
@@ -414,6 +467,7 @@ class VisualVLMReviewer:
                 timeout_seconds=int(os.environ.get("LLM_TIMEOUT_SECONDS", "600")),
                 image_paths=image_paths,
             )
+            self.last_token_usage = _codex_token_usage(result.events)
             payload = self._normalize(result.final_response)
             if payload.get("status") == "passed":
                 results = payload.get("checklist_results", [])
@@ -476,6 +530,7 @@ class VisualVLMReviewer:
         inventory: list[str],
         *,
         legacy: bool = False,
+        asset_catalog: list[dict[str, str]] | None = None,
     ) -> str:
         task = (
             "Compare image 1 (Legacy target) with image 2 (current Unity game)."
@@ -495,6 +550,9 @@ VISUAL CHECKLIST:
 EDITABLE PROJECT FILE INVENTORY (hints only; do not claim you read contents):
 {json.dumps(inventory[:600], ensure_ascii=False)}
 
+REQUESTED IMAGE ASSETS (IDs permitted for regeneration; empty means unavailable):
+{json.dumps(asset_catalog or [], ensure_ascii=False)}
+
 {VISUAL_REPAIR_POLICY}
 
 Keep every message under 12 words and return at most 3 findings. Return exactly this compact JSON
@@ -507,11 +565,14 @@ shape and include every criterion ID {list(checklist_ids)}:
     {{"id": "VC01", "s": "passed|failed|unverifiable", "m": "visible evidence"}}
   ],
   "findings": [
-    {{"sev": "warning|error", "id": "VC01", "problem": "problem", "fix": "change", "files": ["path from inventory"]}}
+    {{"sev": "warning|error", "id": "VC01", "problem": "problem", "fix": "change", "files": ["path from inventory"], "action": "regenerate_asset|adjust_placement", "asset_id": "requested asset ID or empty"}}
   ]
 }}
 
 Passing requires score >= 80, no error finding, and all required visible criteria passing.
+Use regenerate_asset when the image pixels or missing art must change; select an ID from
+REQUESTED IMAGE ASSETS. Use adjust_placement for Unity layout, scale, binding or text.
+If both are necessary, return two findings. Regeneration runs before placement.
 Do not fail hidden runtime behavior that a still image cannot prove; mark it unverifiable.
 """
 
@@ -561,6 +622,8 @@ Do not fail hidden runtime behavior that a still image cannot prove; mark it unv
                     "message": str(item.get("problem", "")).strip(),
                     "recommendation": str(item.get("fix", "")).strip(),
                     "suggested_files": item.get("files") or [],
+                    "action": item.get("action", "adjust_placement"),
+                    "asset_id": str(item.get("asset_id", "")),
                 }
             )
         return {
@@ -612,6 +675,11 @@ Do not fail hidden runtime behavior that a still image cannot prove; mark it unv
             for item in findings
         ):
             raise ValueError("Visual finding contains an unsupported severity")
+        if any(
+            item.get("action", "adjust_placement") not in {"regenerate_asset", "adjust_placement"}
+            for item in findings
+        ):
+            raise ValueError("Visual finding contains an unsupported repair action")
         returned_ids = [item.get("criterion_id") for item in results if isinstance(item, dict)]
         if len(returned_ids) != len(checklist_ids) or set(returned_ids) != set(checklist_ids):
             raise ValueError("Visual review must return every checklist criterion exactly once")
@@ -641,7 +709,8 @@ class UnityVisualCapture:
         self.last_ui_audit: dict[str, Any] | None = None
 
     def capture(self, project_root: Path) -> tuple[bytes, str]:
-        temporary = Path(tempfile.mkdtemp(prefix="mainflow-visual-capture-"))
+        temporary = project_root.parents[1] / "validation/visual/capture_runs" / str(time_ns())
+        temporary.mkdir(parents=True, exist_ok=False)
         try:
             image_path = temporary / "gameplay.ppm"
             audit_path = temporary / "ui_audit.json"
@@ -690,8 +759,8 @@ class UnityVisualCapture:
                 image.convert("RGB").save(output, format="PNG", optimize=True)
             return output.getvalue(), log
         finally:
-            # Unity can retain its log handle briefly after the process exits on Windows.
-            shutil.rmtree(temporary, ignore_errors=True)
+            # Keep the Unity test XML and log: a failed capture must remain diagnosable.
+            print(f"[VLM] Unity capture diagnostics: {temporary}", flush=True)
 
 
 @dataclass(frozen=True)
@@ -740,6 +809,7 @@ class VisualValidationWorkflow:
         self.repair_factory = repair_factory
         self.force_all_rounds = force_all_rounds
         self.skip_feature_checks = skip_feature_checks
+        self._last_repair_token_usage: dict[str, int] | None = None
 
     def run(
         self,
@@ -755,6 +825,7 @@ class VisualValidationWorkflow:
         started_at = perf_counter()
         checklist, checklist_ids = load_visual_checklist(self.checklist_path)
         inventory = self._inventory(project_root)
+        asset_catalog = image_asset_catalog(workspace_root)
         target: bytes | None = None
         target_reference: ArtifactReference | None = None
         target_seconds = 0.0
@@ -833,13 +904,15 @@ class VisualValidationWorkflow:
             current_reference = record_image(capture_name, current)
             capture_seconds = round(perf_counter() - capture_started, 3)
             review_started = perf_counter()
-            review, model = self.reviewer_factory().review(
+            reviewer = self.reviewer_factory()
+            review, model = reviewer.review(
                 target=target,
                 current=current,
                 checklist=checklist,
                 checklist_ids=checklist_ids,
                 request=request,
                 inventory=inventory,
+                asset_catalog=asset_catalog,
             )
             attempt_timing = {
                 "capture": capture_seconds,
@@ -859,6 +932,9 @@ class VisualValidationWorkflow:
                 "feature_checklist_passed": None,
                 "timing_seconds": attempt_timing,
             }
+            review_usage = getattr(reviewer, "last_token_usage", None)
+            if review_usage is not None:
+                attempt["token_usage"] = {"review": review_usage}
             attempts.append(attempt)
             if review["status"] == "passed":
                 if not self.force_all_rounds or repair_round == self.attempts:
@@ -884,21 +960,63 @@ class VisualValidationWorkflow:
                         ),
                     }
                 continue
-            repair_directives = analyze_visual_findings(review, inventory)
+            repair_directives = analyze_visual_findings(
+                review, inventory, {item["asset_id"] for item in asset_catalog}
+            )
+            regeneration_requests = [
+                item for item in repair_directives if item["action"] == "regenerate_asset"
+            ]
+            placement_requests = [
+                item for item in repair_directives if item["action"] == "adjust_placement"
+            ]
             attempt["repair_directives"] = repair_directives
+            attempt["regeneration_requests"] = regeneration_requests
+            attempt["placement_requests"] = placement_requests
             if repair_round == self.attempts:
                 break
             repair_started = perf_counter()
             try:
-                repair = self._repair(
-                    project_root,
-                    workspace_root,
-                    draft,
-                    request,
-                    review,
-                    repair_directives,
-                    allow_failed_game=allow_failed_game,
-                )
+                self._last_repair_token_usage = None
+                if regeneration_requests:
+                    print("[VLM] 이미지 에셋을 먼저 재생성하고 Unity에 적용합니다.", flush=True)
+                    attempt["regenerated_asset_ids"] = regenerate_visual_assets(
+                        workspace_root, regeneration_requests, repair_round + 1
+                    )
+                    self._rebuild_scene(project_root)
+                if placement_requests:
+                    print("[VLM] 새 에셋이 반영된 프로젝트에서 배치를 수정합니다.", flush=True)
+                    repair = self._repair(
+                        project_root,
+                        workspace_root,
+                        draft,
+                        request,
+                        {
+                            **review,
+                            "findings": [
+                                item
+                                for item in review["findings"]
+                                if item.get("action", "adjust_placement") == "adjust_placement"
+                            ],
+                        },
+                        placement_requests,
+                        allow_failed_game=allow_failed_game,
+                    )
+                else:
+                    validation = self._hard_validation(
+                        project_root,
+                        workspace_root,
+                        draft,
+                        request,
+                        allow_failed_game=allow_failed_game,
+                    )
+                    repair = VisualRepairOutcome(
+                        modified_files=[],
+                        compile_passed=validation.compile_passed,
+                        feature_checklist_passed=validation.feature_checklist_passed,
+                        log=validation.log,
+                    )
+                    if not validation.compile_passed:
+                        raise RuntimeError("Regenerated image could not pass Unity compilation")
             except Exception as error:  # noqa: BLE001 - retain the completed visual evidence
                 attempt["status"] = "failed"
                 attempt["summary"] += f" Repair failed: {type(error).__name__}: {error}"
@@ -907,6 +1025,8 @@ class VisualValidationWorkflow:
                 break
             finally:
                 attempt_timing["repair_and_validation"] = round(perf_counter() - repair_started, 3)
+                if self._last_repair_token_usage is not None:
+                    attempt.setdefault("token_usage", {})["repair"] = self._last_repair_token_usage
             attempt["modified_files"] = repair.modified_files
             attempt["compile_passed"] = repair.compile_passed
             attempt["feature_checklist_passed"] = repair.feature_checklist_passed
@@ -1067,60 +1187,59 @@ class VisualValidationWorkflow:
 
     def _rebuild_scene(self, project_root: Path) -> None:
         """Apply visual-repair scene builder edits to the saved Unity scene."""
-        with tempfile.TemporaryDirectory(prefix="mainflow-visual-scene-rebuild-") as directory:
-            log_path = Path(directory) / "scene-rebuild.log"
-            timeout = int(os.environ.get(VISUAL_SCENE_REBUILD_TIMEOUT_ENV, "900"))
-            if timeout < 1:
-                raise ValueError(f"{VISUAL_SCENE_REBUILD_TIMEOUT_ENV} must be positive")
-            try:
-                completed = subprocess.run(
-                    [
-                        str(self.editor),
-                        "-batchmode",
-                        "-nographics",
-                        "-quit",
-                        "-projectPath",
-                        str(project_root),
-                        "-executeMethod",
-                        VISUAL_SCENE_BUILD_METHOD,
-                        "-logFile",
-                        str(log_path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired) as error:
-                raise RuntimeError(
-                    f"Visual repair scene rebuild could not finish: {error}"
-                ) from error
-            log = "\n".join(
-                part
-                for part in (
-                    completed.stdout,
-                    completed.stderr,
-                    log_path.read_text(encoding="utf-8", errors="replace")
-                    if log_path.is_file()
-                    else "",
-                )
-                if part
+        log_path = (
+            project_root.parent.parent / "validation" / "visual" / f"scene_rebuild_{time_ns()}.log"
+        )
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        timeout = int(os.environ.get(VISUAL_SCENE_REBUILD_TIMEOUT_ENV, "900"))
+        if timeout < 1:
+            raise ValueError(f"{VISUAL_SCENE_REBUILD_TIMEOUT_ENV} must be positive")
+        try:
+            completed = subprocess.run(
+                [
+                    str(self.editor),
+                    "-batchmode",
+                    "-nographics",
+                    "-quit",
+                    "-projectPath",
+                    str(project_root),
+                    "-executeMethod",
+                    VISUAL_SCENE_BUILD_METHOD,
+                    "-logFile",
+                    str(log_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
             )
-            if (
-                completed.returncode != 0
-                or VISUAL_SCENE_BUILD_MARKER not in log
-                or not (project_root / VISUAL_SCENE_PATH).is_file()
-            ):
-                raise RuntimeError(
-                    "Visual repair scene rebuild failed "
-                    f"(exit={completed.returncode}, marker={VISUAL_SCENE_BUILD_MARKER in log}): "
-                    f"{log[-2000:]}"
-                )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Visual repair scene rebuild could not finish: {error}") from error
+        log_text = ""
+        for _ in range(20):
+            try:
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                break
+            except PermissionError:
+                sleep(0.25)
+            except FileNotFoundError:
+                break
+        log = "\n".join(part for part in (completed.stdout, completed.stderr, log_text) if part)
+        if (
+            completed.returncode != 0
+            or VISUAL_SCENE_BUILD_MARKER not in log
+            or not (project_root / VISUAL_SCENE_PATH).is_file()
+        ):
+            raise RuntimeError(
+                "Visual repair scene rebuild failed "
+                f"(exit={completed.returncode}, marker={VISUAL_SCENE_BUILD_MARKER in log}): "
+                f"{log[-2000:]}"
+            )
 
-    @staticmethod
     def _repair_with_codex(
+        self,
         project_root: Path,
         repair_context: str,
         snapshots: dict[str, str],
@@ -1169,6 +1288,7 @@ class VisualValidationWorkflow:
                 audit_directory=Path(directory),
                 timeout_seconds=int(os.environ.get("LLM_TIMEOUT_SECONDS", "600")),
             )
+            self._last_repair_token_usage = _codex_token_usage(result.events)
         changed = tuple(
             path
             for path, previous in snapshots.items()

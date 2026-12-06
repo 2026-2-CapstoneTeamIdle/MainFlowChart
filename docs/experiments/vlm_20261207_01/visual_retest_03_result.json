@@ -1,0 +1,1192 @@
+{
+  "report_version": "1.0.0",
+  "contract_version": "3.4.0",
+  "mode": "enabled",
+  "review_mode": "checklist",
+  "status": "failed",
+  "model": "gpt-5.6-luna",
+  "max_attempts": 4,
+  "max_repair_rounds": 3,
+  "attempts": [
+    {
+      "attempt": 0,
+      "status": "needs_revision",
+      "score": 76.0,
+      "summary": "Readable pixel-art arena, but enemies, gems, and seamless terrain are missing.",
+      "screenshot": {
+        "contract_version": "3.4.0",
+        "artifact_id": "validation-48529193806f46769194ff28972f29eb",
+        "project_id": "20261207_01",
+        "category": "validation",
+        "relative_path": "validation/visual/retest_03/initial.png",
+        "media_type": "image/png",
+        "size_bytes": 1109595,
+        "sha256": "3b999a6fb0a43fa5180fd92b0040e4ea24c780e1e71add0cbffda8580d52bdb4",
+        "created_at": "2026-12-06T16:18:17.476885+00:00",
+        "producer": "visual_validation_retest"
+      },
+      "checklist_results": [
+        {
+          "criterion_id": "VC01",
+          "status": "passed",
+          "message": "Top-down arena, player, and environment are visible.",
+          "evidence": [
+            "Top-down arena, player, and environment are visible."
+          ]
+        },
+        {
+          "criterion_id": "VC02",
+          "status": "passed",
+          "message": "Pixel-art rendering remains visually consistent.",
+          "evidence": [
+            "Pixel-art rendering remains visually consistent."
+          ]
+        },
+        {
+          "criterion_id": "VC03",
+          "status": "passed",
+          "message": "Fantasy ruin palette and contrast are effective.",
+          "evidence": [
+            "Fantasy ruin palette and contrast are effective."
+          ]
+        },
+        {
+          "criterion_id": "VC04",
+          "status": "passed",
+          "message": "Player silhouette is clearly distinguishable.",
+          "evidence": [
+            "Player silhouette is clearly distinguishable."
+          ]
+        },
+        {
+          "criterion_id": "VC05",
+          "status": "failed",
+          "message": "Enemies, attacks, and collectible gems are not visibly present.",
+          "evidence": [
+            "Enemies, attacks, and collectible gems are not visibly present."
+          ]
+        },
+        {
+          "criterion_id": "VC06",
+          "status": "passed",
+          "message": "Health, timer, level, experience, kills, and gems are readable.",
+          "evidence": [
+            "Health, timer, level, experience, kills, and gems are readable."
+          ]
+        },
+        {
+          "criterion_id": "VC07",
+          "status": "failed",
+          "message": "Core survival interactions lack visible enemies and collectibles.",
+          "evidence": [
+            "Core survival interactions lack visible enemies and collectibles."
+          ]
+        },
+        {
+          "criterion_id": "VC08",
+          "status": "passed",
+          "message": "No missing, pink, broken, or clipped assets visible.",
+          "evidence": [
+            "No missing, pink, broken, or clipped assets visible."
+          ]
+        },
+        {
+          "criterion_id": "VC09",
+          "status": "passed",
+          "message": "Important UI remains within the 16:9 frame.",
+          "evidence": [
+            "Important UI remains within the 16:9 frame."
+          ]
+        },
+        {
+          "criterion_id": "VC10",
+          "status": "passed",
+          "message": "Prototype presentation is orderly despite sparse gameplay.",
+          "evidence": [
+            "Prototype presentation is orderly despite sparse gameplay."
+          ]
+        },
+        {
+          "criterion_id": "VC11",
+          "status": "failed",
+          "message": "Background repeats as mismatched rectangular panels with visible seams.",
+          "evidence": [
+            "Background repeats as mismatched rectangular panels with visible seams."
+          ]
+        },
+        {
+          "criterion_id": "VC12",
+          "status": "passed",
+          "message": "Player and environmental landmarks retain plausible proportions.",
+          "evidence": [
+            "Player and environmental landmarks retain plausible proportions."
+          ]
+        },
+        {
+          "criterion_id": "VC13",
+          "status": "passed",
+          "message": "HUD text is readable, aligned, and unclipped.",
+          "evidence": [
+            "HUD text is readable, aligned, and unclipped."
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "severity": "error",
+          "criterion_id": "VC05",
+          "message": "Enemies and experience gems are absent from the captured arena.",
+          "recommendation": "Regenerate distinct enemy and collectible visuals, then ensure runtime visibility.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite"
+        },
+        {
+          "severity": "error",
+          "criterion_id": "VC07",
+          "message": "Automatic attack and collection interaction have no visible evidence.",
+          "recommendation": "Add visible attack effect, enemies, and experience gems during capture.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "primary_attack_visual"
+        },
+        {
+          "severity": "error",
+          "criterion_id": "VC11",
+          "message": "Terrain uses oversized repeated panels with obvious seams and overlaps.",
+          "recommendation": "Regenerate seamless tiled arena background with consistent cell scale.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background"
+        }
+      ],
+      "modified_files": [],
+      "compile_passed": true,
+      "feature_checklist_passed": false,
+      "timing_seconds": {
+        "capture": 15.565,
+        "review": 30.177,
+        "repair_and_validation": 89.505
+      },
+      "token_usage": {
+        "review": {
+          "input_tokens": 20944,
+          "cached_input_tokens": 0,
+          "output_tokens": 1173,
+          "reasoning_output_tokens": 645,
+          "total_tokens": 22117
+        }
+      },
+      "repair_directives": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are absent from the captured arena.",
+          "required_change": "Regenerate distinct enemy and collectible visuals, then ensure runtime visibility.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Automatic attack and collection interaction have no visible evidence.",
+          "required_change": "Add visible attack effect, enemies, and experience gems during capture.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "primary_attack_visual",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Terrain uses oversized repeated panels with obvious seams and overlaps.",
+          "required_change": "Regenerate seamless tiled arena background with consistent cell scale.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regeneration_requests": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are absent from the captured arena.",
+          "required_change": "Regenerate distinct enemy and collectible visuals, then ensure runtime visibility.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Automatic attack and collection interaction have no visible evidence.",
+          "required_change": "Add visible attack effect, enemies, and experience gems during capture.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "primary_attack_visual",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Terrain uses oversized repeated panels with obvious seams and overlaps.",
+          "required_change": "Regenerate seamless tiled arena background with consistent cell scale.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "placement_requests": [],
+      "regenerated_asset_ids": [
+        "enemy_sprite",
+        "primary_attack_visual",
+        "stage_background"
+      ]
+    },
+    {
+      "attempt": 1,
+      "status": "needs_revision",
+      "score": 62.0,
+      "summary": "Pixel-art ruins read clearly, but enemies, gems, attacks, and seamless tiling are absent.",
+      "screenshot": {
+        "contract_version": "3.4.0",
+        "artifact_id": "validation-d9d9a7ffc4fb40819bee65a988d4990e",
+        "project_id": "20261207_01",
+        "category": "validation",
+        "relative_path": "validation/visual/retest_03/vlm_round_01.png",
+        "media_type": "image/png",
+        "size_bytes": 1114214,
+        "sha256": "34c16e2f8ded2c88cf0629891bd4c99d7ae3b23f855b904d3036e60a43ae0d48",
+        "created_at": "2026-12-06T16:20:31.597459+00:00",
+        "producer": "visual_validation_retest"
+      },
+      "checklist_results": [
+        {
+          "criterion_id": "VC01",
+          "status": "passed",
+          "message": "Top-down arena and player are clearly visible.",
+          "evidence": [
+            "Top-down arena and player are clearly visible."
+          ]
+        },
+        {
+          "criterion_id": "VC02",
+          "status": "passed",
+          "message": "Pixel-art rendering is consistent throughout.",
+          "evidence": [
+            "Pixel-art rendering is consistent throughout."
+          ]
+        },
+        {
+          "criterion_id": "VC03",
+          "status": "passed",
+          "message": "Fantasy ruin palette and contrast are effective.",
+          "evidence": [
+            "Fantasy ruin palette and contrast are effective."
+          ]
+        },
+        {
+          "criterion_id": "VC04",
+          "status": "passed",
+          "message": "Player silhouette contrasts against surrounding ruins.",
+          "evidence": [
+            "Player silhouette contrasts against surrounding ruins."
+          ]
+        },
+        {
+          "criterion_id": "VC05",
+          "status": "failed",
+          "message": "No enemies, attack effects, or collectible gems are visible.",
+          "evidence": [
+            "No enemies, attack effects, or collectible gems are visible."
+          ]
+        },
+        {
+          "criterion_id": "VC06",
+          "status": "passed",
+          "message": "Health, timer, level, experience, kills, and gems are readable.",
+          "evidence": [
+            "Health, timer, level, experience, kills, and gems are readable."
+          ]
+        },
+        {
+          "criterion_id": "VC07",
+          "status": "failed",
+          "message": "Core survivor-like combat and collection cues are missing.",
+          "evidence": [
+            "Core survivor-like combat and collection cues are missing."
+          ]
+        },
+        {
+          "criterion_id": "VC08",
+          "status": "passed",
+          "message": "No missing, pink, broken, or visibly distorted assets.",
+          "evidence": [
+            "No missing, pink, broken, or visibly distorted assets."
+          ]
+        },
+        {
+          "criterion_id": "VC09",
+          "status": "passed",
+          "message": "Important HUD and player remain inside frame.",
+          "evidence": [
+            "Important HUD and player remain inside frame."
+          ]
+        },
+        {
+          "criterion_id": "VC10",
+          "status": "failed",
+          "message": "Large repeated background blocks make presentation feel unfinished.",
+          "evidence": [
+            "Large repeated background blocks make presentation feel unfinished."
+          ]
+        },
+        {
+          "criterion_id": "VC11",
+          "status": "failed",
+          "message": "Background repeats show obvious rectangular seams and mismatched tiles.",
+          "evidence": [
+            "Background repeats show obvious rectangular seams and mismatched tiles."
+          ]
+        },
+        {
+          "criterion_id": "VC12",
+          "status": "passed",
+          "message": "Visible player and environmental assets retain plausible proportions.",
+          "evidence": [
+            "Visible player and environmental assets retain plausible proportions."
+          ]
+        },
+        {
+          "criterion_id": "VC13",
+          "status": "passed",
+          "message": "HUD text is legible, aligned, and unclipped.",
+          "evidence": [
+            "HUD text is legible, aligned, and unclipped."
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "severity": "error",
+          "criterion_id": "VC05",
+          "message": "Enemies and experience gems are not visible in gameplay.",
+          "recommendation": "Regenerate distinct enemy and gem visuals, then place them onscreen.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json",
+            "Assets/GameTemplate/Runtime/SurvivorLike/GemPickup.cs"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite"
+        },
+        {
+          "severity": "error",
+          "criterion_id": "VC11",
+          "message": "Arena background has obvious repeated rectangular seams.",
+          "recommendation": "Regenerate seamless stage background with consistent tile density.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background"
+        },
+        {
+          "severity": "warning",
+          "criterion_id": "VC07",
+          "message": "Automatic attack and combat interaction have no visible cues.",
+          "recommendation": "Place visible enemies and attack effect near player.",
+          "suggested_files": [
+            "Assets/GameTemplate/Runtime/SurvivorLike/AutoTargetSystemModule.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": "primary_attack_visual"
+        }
+      ],
+      "modified_files": [
+        "Assets/GameTemplate/Runtime/SurvivorLike/AutoTargetSystemModule.cs"
+      ],
+      "compile_passed": true,
+      "feature_checklist_passed": false,
+      "timing_seconds": {
+        "capture": 14.439,
+        "review": 23.686,
+        "repair_and_validation": 273.311
+      },
+      "token_usage": {
+        "review": {
+          "input_tokens": 20947,
+          "cached_input_tokens": 0,
+          "output_tokens": 794,
+          "reasoning_output_tokens": 248,
+          "total_tokens": 21741
+        },
+        "repair": {
+          "input_tokens": 795946,
+          "cached_input_tokens": 732032,
+          "output_tokens": 5696,
+          "reasoning_output_tokens": 2575,
+          "total_tokens": 801642
+        }
+      },
+      "repair_directives": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are not visible in gameplay.",
+          "required_change": "Regenerate distinct enemy and gem visuals, then place them onscreen.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json",
+            "Assets/GameTemplate/Runtime/SurvivorLike/GemPickup.cs"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Arena background has obvious repeated rectangular seams.",
+          "required_change": "Regenerate seamless stage background with consistent tile density.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "warning",
+          "problem": "Automatic attack and combat interaction have no visible cues.",
+          "required_change": "Place visible enemies and attack effect near player.",
+          "target_files": [
+            "Assets/GameTemplate/Runtime/SurvivorLike/AutoTargetSystemModule.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": "",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regeneration_requests": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are not visible in gameplay.",
+          "required_change": "Regenerate distinct enemy and gem visuals, then place them onscreen.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json",
+            "Assets/GameTemplate/Runtime/SurvivorLike/GemPickup.cs"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Arena background has obvious repeated rectangular seams.",
+          "required_change": "Regenerate seamless stage background with consistent tile density.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "placement_requests": [
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "warning",
+          "problem": "Automatic attack and combat interaction have no visible cues.",
+          "required_change": "Place visible enemies and attack effect near player.",
+          "target_files": [
+            "Assets/GameTemplate/Runtime/SurvivorLike/AutoTargetSystemModule.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": "",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regenerated_asset_ids": [
+        "enemy_sprite",
+        "stage_background"
+      ]
+    },
+    {
+      "attempt": 2,
+      "status": "needs_revision",
+      "score": 62.0,
+      "summary": "Pixel-art mood is clear, but arena composition and gameplay readability need revision.",
+      "screenshot": {
+        "contract_version": "3.4.0",
+        "artifact_id": "validation-b723e998fdd64d3b97deda903c04b5b2",
+        "project_id": "20261207_01",
+        "category": "validation",
+        "relative_path": "validation/visual/retest_03/vlm_round_02.png",
+        "media_type": "image/png",
+        "size_bytes": 1200099,
+        "sha256": "015d770c81b5d6607efa3f842717ac5bc8feded6511709d10f07c6cb372f61f4",
+        "created_at": "2026-12-06T16:25:43.451435+00:00",
+        "producer": "visual_validation_retest"
+      },
+      "checklist_results": [
+        {
+          "criterion_id": "VC01",
+          "status": "passed",
+          "message": "Top-down arena and player are visible.",
+          "evidence": [
+            "Top-down arena and player are visible."
+          ]
+        },
+        {
+          "criterion_id": "VC02",
+          "status": "passed",
+          "message": "Consistent pixel-art rendering is visible.",
+          "evidence": [
+            "Consistent pixel-art rendering is visible."
+          ]
+        },
+        {
+          "criterion_id": "VC03",
+          "status": "passed",
+          "message": "Fantasy ruined-garden palette and contrast are present.",
+          "evidence": [
+            "Fantasy ruined-garden palette and contrast are present."
+          ]
+        },
+        {
+          "criterion_id": "VC04",
+          "status": "passed",
+          "message": "Player silhouette is distinguishable near center-left.",
+          "evidence": [
+            "Player silhouette is distinguishable near center-left."
+          ]
+        },
+        {
+          "criterion_id": "VC05",
+          "status": "failed",
+          "message": "Enemies, hazards, attacks, and gems are not visibly identifiable.",
+          "evidence": [
+            "Enemies, hazards, attacks, and gems are not visibly identifiable."
+          ]
+        },
+        {
+          "criterion_id": "VC06",
+          "status": "passed",
+          "message": "Health, timer, level, experience, kills, and gems display clearly.",
+          "evidence": [
+            "Health, timer, level, experience, kills, and gems display clearly."
+          ]
+        },
+        {
+          "criterion_id": "VC07",
+          "status": "failed",
+          "message": "Survivor-like combat interaction is not visually evidenced.",
+          "evidence": [
+            "Survivor-like combat interaction is not visually evidenced."
+          ]
+        },
+        {
+          "criterion_id": "VC08",
+          "status": "failed",
+          "message": "Large repeated ruin panels and black gaps look improperly composited.",
+          "evidence": [
+            "Large repeated ruin panels and black gaps look improperly composited."
+          ]
+        },
+        {
+          "criterion_id": "VC09",
+          "status": "passed",
+          "message": "Important HUD content remains within screen bounds.",
+          "evidence": [
+            "Important HUD content remains within screen bounds."
+          ]
+        },
+        {
+          "criterion_id": "VC10",
+          "status": "failed",
+          "message": "Oversized repeated scenery overwhelms the gameplay space.",
+          "evidence": [
+            "Oversized repeated scenery overwhelms the gameplay space."
+          ]
+        },
+        {
+          "criterion_id": "VC11",
+          "status": "failed",
+          "message": "Background repetition shows visible seams, overlaps, and inconsistent tiles.",
+          "evidence": [
+            "Background repetition shows visible seams, overlaps, and inconsistent tiles."
+          ]
+        },
+        {
+          "criterion_id": "VC12",
+          "status": "failed",
+          "message": "Ruin landmarks are excessively large and overlap the arena composition.",
+          "evidence": [
+            "Ruin landmarks are excessively large and overlap the arena composition."
+          ]
+        },
+        {
+          "criterion_id": "VC13",
+          "status": "passed",
+          "message": "HUD text is readable, aligned, and unobstructed.",
+          "evidence": [
+            "HUD text is readable, aligned, and unobstructed."
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "severity": "error",
+          "criterion_id": "VC11",
+          "message": "Repeated background imagery has obvious seams and overlapping panels.",
+          "recommendation": "Regenerate seamless stage background texture with consistent tile density.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background"
+        },
+        {
+          "severity": "error",
+          "criterion_id": "VC05",
+          "message": "Enemies and experience gems are absent from the visible capture.",
+          "recommendation": "Place clearly contrasting enemy and gem sprites within arena view.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite"
+        },
+        {
+          "severity": "warning",
+          "criterion_id": "VC12",
+          "message": "Ruin landmarks dominate the arena and appear incorrectly scaled.",
+          "recommendation": "Reduce landmark presentation size and space placements across the arena.",
+          "suggested_files": [
+            "Assets/GameTemplate/Editor/PresentationSceneAssembler.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": ""
+        }
+      ],
+      "modified_files": [
+        "Assets/GameTemplate/Editor/PrefabSceneAssembler.cs",
+        "Assets/Scenes/Bootstrap.unity"
+      ],
+      "compile_passed": true,
+      "feature_checklist_passed": false,
+      "timing_seconds": {
+        "capture": 14.852,
+        "review": 22.509,
+        "repair_and_validation": 248.992
+      },
+      "token_usage": {
+        "review": {
+          "input_tokens": 20944,
+          "cached_input_tokens": 0,
+          "output_tokens": 752,
+          "reasoning_output_tokens": 223,
+          "total_tokens": 21696
+        },
+        "repair": {
+          "input_tokens": 498917,
+          "cached_input_tokens": 451200,
+          "output_tokens": 3717,
+          "reasoning_output_tokens": 1481,
+          "total_tokens": 502634
+        }
+      },
+      "repair_directives": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Repeated background imagery has obvious seams and overlapping panels.",
+          "required_change": "Regenerate seamless stage background texture with consistent tile density.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are absent from the visible capture.",
+          "required_change": "Place clearly contrasting enemy and gem sprites within arena view.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC12",
+          "category": "sprite_placement",
+          "severity": "warning",
+          "problem": "Ruin landmarks dominate the arena and appear incorrectly scaled.",
+          "required_change": "Reduce landmark presentation size and space placements across the arena.",
+          "target_files": [
+            "Assets/GameTemplate/Editor/PresentationSceneAssembler.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": "",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regeneration_requests": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC11",
+          "category": "tile_surface",
+          "severity": "error",
+          "problem": "Repeated background imagery has obvious seams and overlapping panels.",
+          "required_change": "Regenerate seamless stage background texture with consistent tile density.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "stage_background",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "Enemies and experience gems are absent from the visible capture.",
+          "required_change": "Place clearly contrasting enemy and gem sprites within arena view.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetRequests/image_asset_request.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "placement_requests": [
+        {
+          "directive_id": "VR03",
+          "criterion_id": "VC12",
+          "category": "sprite_placement",
+          "severity": "warning",
+          "problem": "Ruin landmarks dominate the arena and appear incorrectly scaled.",
+          "required_change": "Reduce landmark presentation size and space placements across the arena.",
+          "target_files": [
+            "Assets/GameTemplate/Editor/PresentationSceneAssembler.cs"
+          ],
+          "action": "adjust_placement",
+          "asset_id": "",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regenerated_asset_ids": [
+        "stage_background",
+        "enemy_sprite"
+      ]
+    },
+    {
+      "attempt": 3,
+      "status": "needs_revision",
+      "score": 76.0,
+      "summary": "정원과 HUD는 명확하지만 적과 보석이 보이지 않습니다.",
+      "screenshot": {
+        "contract_version": "3.4.0",
+        "artifact_id": "validation-f4fe65940cb94ddfbb18f259fcc643f0",
+        "project_id": "20261207_01",
+        "category": "validation",
+        "relative_path": "validation/visual/retest_03/vlm_round_03.png",
+        "media_type": "image/png",
+        "size_bytes": 1373573,
+        "sha256": "acb1ce1cf38f784034333de497b9223413d128999b039110d09d3e57b9e86e35",
+        "created_at": "2026-12-06T16:30:31.072062+00:00",
+        "producer": "visual_validation_retest"
+      },
+      "checklist_results": [
+        {
+          "criterion_id": "VC01",
+          "status": "passed",
+          "message": "탑다운 전투 공간과 플레이어가 한 화면에 보입니다.",
+          "evidence": [
+            "탑다운 전투 공간과 플레이어가 한 화면에 보입니다."
+          ]
+        },
+        {
+          "criterion_id": "VC02",
+          "status": "passed",
+          "message": "픽셀 아트 스타일과 밀도가 일관됩니다.",
+          "evidence": [
+            "픽셀 아트 스타일과 밀도가 일관됩니다."
+          ]
+        },
+        {
+          "criterion_id": "VC03",
+          "status": "passed",
+          "message": "판타지 정원 분위기와 전경 대비가 충분합니다.",
+          "evidence": [
+            "판타지 정원 분위기와 전경 대비가 충분합니다."
+          ]
+        },
+        {
+          "criterion_id": "VC04",
+          "status": "passed",
+          "message": "플레이어 실루엣이 배경과 구분됩니다.",
+          "evidence": [
+            "플레이어 실루엣이 배경과 구분됩니다."
+          ]
+        },
+        {
+          "criterion_id": "VC05",
+          "status": "failed",
+          "message": "현재 화면에서 적과 수집 가능한 보석이 보이지 않습니다.",
+          "evidence": [
+            "현재 화면에서 적과 수집 가능한 보석이 보이지 않습니다."
+          ]
+        },
+        {
+          "criterion_id": "VC06",
+          "status": "passed",
+          "message": "체력, 시간, 레벨, 경험치 HUD가 읽힙니다.",
+          "evidence": [
+            "체력, 시간, 레벨, 경험치 HUD가 읽힙니다."
+          ]
+        },
+        {
+          "criterion_id": "VC07",
+          "status": "failed",
+          "message": "생존 장르의 적·보석 상호작용 단서가 부족합니다.",
+          "evidence": [
+            "생존 장르의 적·보석 상호작용 단서가 부족합니다."
+          ]
+        },
+        {
+          "criterion_id": "VC08",
+          "status": "passed",
+          "message": "분홍색 머티리얼이나 깨진 스프라이트가 없습니다.",
+          "evidence": [
+            "분홍색 머티리얼이나 깨진 스프라이트가 없습니다."
+          ]
+        },
+        {
+          "criterion_id": "VC09",
+          "status": "passed",
+          "message": "중요한 UI와 플레이어가 경계에서 잘리지 않습니다.",
+          "evidence": [
+            "중요한 UI와 플레이어가 경계에서 잘리지 않습니다."
+          ]
+        },
+        {
+          "criterion_id": "VC10",
+          "status": "passed",
+          "message": "프로토타입 화면이 전반적으로 정돈되어 있습니다.",
+          "evidence": [
+            "프로토타입 화면이 전반적으로 정돈되어 있습니다."
+          ]
+        },
+        {
+          "criterion_id": "VC11",
+          "status": "passed",
+          "message": "배경 반복의 픽셀 밀도와 연결성이 안정적입니다.",
+          "evidence": [
+            "배경 반복의 픽셀 밀도와 연결성이 안정적입니다."
+          ]
+        },
+        {
+          "criterion_id": "VC12",
+          "status": "passed",
+          "message": "플레이어와 환경 장식의 비율이 자연스럽습니다.",
+          "evidence": [
+            "플레이어와 환경 장식의 비율이 자연스럽습니다."
+          ]
+        },
+        {
+          "criterion_id": "VC13",
+          "status": "passed",
+          "message": "텍스트가 선명하고 겹침이나 잘림이 없습니다.",
+          "evidence": [
+            "텍스트가 선명하고 겹침이나 잘림이 없습니다."
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "severity": "error",
+          "criterion_id": "VC05",
+          "message": "적이 화면에 없어 추적·공격 대상을 확인할 수 없습니다.",
+          "recommendation": "전투 영역에 구분되는 적 스프라이트를 배치합니다.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite"
+        },
+        {
+          "severity": "warning",
+          "criterion_id": "VC07",
+          "message": "처치 보상인 경험치 보석이 시각적으로 확인되지 않습니다.",
+          "recommendation": "플레이어 주변에 밝은 경험치 보석을 배치합니다.",
+          "suggested_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "experience_gem"
+        }
+      ],
+      "modified_files": [],
+      "compile_passed": null,
+      "feature_checklist_passed": null,
+      "timing_seconds": {
+        "capture": 16.123,
+        "review": 28.752,
+        "repair_and_validation": 0.0
+      },
+      "token_usage": {
+        "review": {
+          "input_tokens": 20944,
+          "cached_input_tokens": 0,
+          "output_tokens": 1074,
+          "reasoning_output_tokens": 516,
+          "total_tokens": 22018
+        }
+      },
+      "repair_directives": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "적이 화면에 없어 추적·공격 대상을 확인할 수 없습니다.",
+          "required_change": "전투 영역에 구분되는 적 스프라이트를 배치합니다.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "warning",
+          "problem": "처치 보상인 경험치 보석이 시각적으로 확인되지 않습니다.",
+          "required_change": "플레이어 주변에 밝은 경험치 보석을 배치합니다.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "experience_gem",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "regeneration_requests": [
+        {
+          "directive_id": "VR01",
+          "criterion_id": "VC05",
+          "category": "visual_presentation",
+          "severity": "error",
+          "problem": "적이 화면에 없어 추적·공격 대상을 확인할 수 없습니다.",
+          "required_change": "전투 영역에 구분되는 적 스프라이트를 배치합니다.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AppliedAssets/Animations/enemy_sprite_sheet.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "enemy_sprite",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        },
+        {
+          "directive_id": "VR02",
+          "criterion_id": "VC07",
+          "category": "visual_presentation",
+          "severity": "warning",
+          "problem": "처치 보상인 경험치 보석이 시각적으로 확인되지 않습니다.",
+          "required_change": "플레이어 주변에 밝은 경험치 보석을 배치합니다.",
+          "target_files": [
+            "Assets/GameTemplate/Generated/AssetBindingManifest.json"
+          ],
+          "action": "regenerate_asset",
+          "asset_id": "experience_gem",
+          "protected_systems": [
+            "root gameplay Transform",
+            "Collider and Rigidbody geometry",
+            "gameplay state and acceptance thresholds",
+            "Assets/Tests, Packages, and ProjectSettings"
+          ]
+        }
+      ],
+      "placement_requests": []
+    }
+  ],
+  "target_image": null,
+  "scope": "validated_game",
+  "limitations": [],
+  "timing_seconds": {
+    "total": 786.024,
+    "target_generation": 0.0,
+    "initial_validation": 8.051,
+    "capture": 60.979,
+    "review": 105.124,
+    "repair_and_validation": 611.808
+  },
+  "summary": "Visual validation did not pass after 3 repair rounds."
+}
