@@ -68,6 +68,7 @@ COPY --chown=mainflow:mainflow . .
 
 RUN mkdir -p \
         /app/workspace \
+        /home/mainflow/.cache/Unity \
         /home/mainflow/.cache/unity3d \
         /home/mainflow/.claude \
         /home/mainflow/.codex \
@@ -79,6 +80,8 @@ RUN mkdir -p \
     && chmod +x /app/CI/CD/LocalWeb/docker-entrypoint.sh \
     && chown mainflow:mainflow \
         /home/mainflow \
+        /home/mainflow/.cache \
+        /home/mainflow/.cache/Unity \
         /home/mainflow/.cache/unity3d \
         /home/mainflow/.claude \
         /home/mainflow/.codex \

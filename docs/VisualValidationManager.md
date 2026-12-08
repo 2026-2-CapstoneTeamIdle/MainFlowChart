@@ -1,128 +1,94 @@
 # Visual Validation Manager
 
-버전: 1.1.0
+버전: 2.1.0
 
-## 목적과 순서
+## 기본 동작: Checklist 평가
 
-시각 검증 모드는 운영 그래프에서는 에셋이 Unity 프로젝트에 적용된 뒤 실행된다. 별도
-`--game-test` 그래프에서는 이미지·사운드 생성 및 적용 Node를 전혀 등록하지 않고 게임 모듈과
-임시 에셋만으로 실행한다.
+시각 검증은 Unity 프로젝트의 **실제 Play Mode 화면 한 장**을 캡처해
+`Visual Checklist.md`와 사용자 입력에 따라 평가한다. 목표 이미지를 생성하거나 VLM에
+전달하지 않는다. 이미지 에셋 생성 백엔드는 이 검증과 별개로 유지된다.
 
-1. 기존 Unity 검증과 기능 체크리스트를 통과시킨다.
-2. 검증 전용 `run_node_llm(output="image")` 호출로 16:9 목표 게임 화면을 만든다.
-3. 그래픽이 활성화된 Unity Play Mode에서 실제 게임 화면을 캡처한다.
-4. Qwen3-VL-4B-Instruct Q4_K_M이 두 이미지와 `Visual Checklist.md`, 프로젝트 파일 목록을 비교한다.
-5. 실패 finding을 기존 공통 LLM provider와 체크리스트 수정기를 통해 생성 프로젝트 파일에 반영한다.
-6. Unity 컴파일·Play Mode·기능 체크리스트를 다시 통과한 경우에만 재캡처한다.
-7. 최초 비교를 포함해 최대 3회 실행한 뒤 최종 검증이 프로젝트를 다시 검사하고 ZIP을 만든다.
+1. Unity 컴파일을 확인한다. 기능 검증 옵션이 켜져 있으면 기능 체크리스트도 확인한다.
+2. Unity Test Framework의 `VisualCaptureTests`로 `initial.png`를 캡처한다.
+3. VLM에 캡처 한 장, 사용자 입력, `Visual Checklist.md`, 수정 가능 파일 목록을 전달한다.
+4. VLM이 각 VC 항목의 `passed`·`failed`·`unverifiable`, 0~100점, 짧은 근거,
+   최대 3개 finding과 수정 제안을 반환한다. 정지 화면으로 확인할 수 없는 동작은
+   `unverifiable`이며 기능 검증을 대신하지 않는다.
+5. finding을 `regenerate_asset`(이미지 재생성)과 `adjust_placement`(배치·표시 수정)로
+   분리한다. 전자는 기존 이미지 요청서의 `asset_id`를 반드시 지정한다. 이미지 옵션이
+   꺼져 있거나 실제 이미지 백엔드가 없으면 재생성을 실패로 기록한다.
+6. 두 요청이 함께 있으면 **이미지 재생성 → Unity 에셋 재적용·씬 갱신 → 배치 수정**
+   순서로 실행한다. 이미지는 기존 `MAINFLOW_IMAGE_BACKEND`로 생성하며 새 PNG와
+   이미지 검증·바인딩 결과를 해당 프로젝트에 저장한다. 이미지를 새로 생성하지 않아도
+   되는 문제는 Unity 파일 수정 계층으로만 전달한다. VLM 판독 자체에는 파일 쓰기 권한이 없다.
+7. 수정 계층이 Unity 파일을 바꾼다. 씬 생성 코드를 고쳤으면 VLM 경로에서만
+   `Bootstrap.unity`를 다시 생성한다. 컴파일과 활성화된 기능 체크리스트를 재검증하고
+   실패한 수정은 되돌린다.
+8. 새 화면을 캡처·평가한다. 수정은 최대 3회이며 `initial.png`,
+   `vlm_round_01.png`~`vlm_round_03.png`를 남길 수 있다. 통과하면 일찍 종료한다.
 
-컴파일 또는 기능 검증을 깨뜨린 수정은 해당 파일을 원본 내용으로 되돌린다. 테스트, 패키지,
-ProjectSettings는 수정 대상이 아니다.
+`passed`는 **80점 이상**, `error` finding 없음, 필수 VC 항목 모두 통과가 필요하다.
+점수와 항목별 판단은 VLM 결과이며, 기능 동작의 증거로 사용하지 않는다. 기능 검증이
+실패한 프로젝트에서 계속 수행한 시각 평가는 진단용 결과로 표기한다.
 
-## 실행 모드
-
-기존 실행과 비용을 보호하기 위해 기본값은 비활성이다.
+## 실행
 
 ```powershell
-# VLM 검증 포함
 uv run --locked python -m mainflow.run_flow `
   --visual-validation `
   --image-style "Pixel Art" --mood-style "Fantasy" `
   --genre "플랫포머" --viewpoint "사이드뷰" `
   --condition "플레이어가 보석을 모아 목적지에 도달한다."
-
-# 환경 변수로 켜져 있어도 이번 실행만 생략
-uv run --locked python -m mainflow.run_flow `
-  --skip-visual-validation `
-  --image-style "Pixel Art" --mood-style "Fantasy" `
-  --genre "플랫포머" --viewpoint "사이드뷰" `
-  --condition "플레이어가 보석을 모아 목적지에 도달한다."
 ```
 
-환경 변수 방식은 `MAINFLOW_VISUAL_VALIDATION=1`이며,
-`MAINFLOW_VISUAL_VALIDATION_ATTEMPTS`는 1~3만 허용한다.
-현재 LocalWeb의 Generate는 목표 이미지용 로컬 서버 없이도 완료할 수 있도록
-`--skip-visual-validation`으로 실행한다. 이때 결과는 `mode=disabled`,
-`status=skipped`로 기록되며 VLM 비교 부재만으로 최종 검증이 실패하지 않는다.
-CLI에서 시각 비교를 사용하려면 `--visual-validation`을 명시한다.
+기본 VLM 제공자는 로그인된 Codex CLI다. LocalWeb의 Generate 옵션에서 시각 검증을
+끄면 VLM 판독·수정을 생략한다. 시각 검증이 켜져 있어도 **목표 이미지 모델/API 키를
+설정할 필요가 없다.** 게임 에셋 이미지 생성에는 별도의 백엔드 설정이 필요할 수 있다.
 
-### 이미지·사운드 없는 게임 테스트
+| 환경 변수 | 기본값 | 의미 |
+| --- | --- | --- |
+| `MAINFLOW_VISUAL_VALIDATION` | `0` | CLI에서 시각 검증 활성화 |
+| `MAINFLOW_VISUAL_REVIEW_MODE` | `checklist` | 기본 단일 캡처 평가 또는 `legacy` |
+| `MAINFLOW_VISUAL_VALIDATION_ATTEMPTS` | `3` | 최대 수정 횟수(1~3) |
+| `MAINFLOW_VISUAL_VALIDATION_FORCE_ROUNDS` | `0` | 실험에서 통과 후에도 정해진 회차 캡처 |
+| `LLM_VISUAL_VALIDATION_PROVIDER` | `codex_cli` | VLM 제공자 |
+| `LLM_VISUAL_VALIDATION_MODEL` | `builder` | Codex 선택 모델 또는 제공자 모델 |
 
-다음 모드는 운영 그래프의 Edge를 변경하지 않는 별도 그래프다.
+`--game-test`는 이미지·사운드 에셋 생성 없이 게임 모듈, Unity 컴파일, 기능
+체크리스트, 시각 체크리스트를 순서대로 검증하는 별도 그래프다.
 
-```powershell
-uv run --locked python -m mainflow.run_flow `
-  --game-test `
-  --image-style "Pixel Art" --mood-style "Fantasy" `
-  --genre "플랫포머" --viewpoint "사이드뷰" `
-  --condition "플레이어가 보석을 모아 목적지에 도달한다."
-```
+## 결과와 계약
 
-실행 순서는 `모듈 합성 → Unity 컴파일 → 기능 체크리스트 → 시각 체크리스트`다.
-`generate_image`, `generate_sound`, 이미지·사운드 검증, `apply_assets_to_game`은 등록되지 않는다.
-시각 검증이 필수이므로 `--game-test`와 `--skip-visual-validation`은 함께 사용할 수 없다.
+- `validation/visual_validation_result.json`: `review_mode=checklist`, 점수, VC별 결과,
+  finding, `repair_directives`, 수정 파일, 검증 상태, 선택적 `timing_seconds`
+- `validation/visual/initial.png`: 수정 전 실제 Unity 화면
+- `validation/visual/vlm_round_01.png`~`vlm_round_03.png`: 각 수정 뒤 실제 화면
+- `validation/visual/capture_runs/{run_id}/`: Unity Play Mode 캡처 테스트의 `results.xml`,
+  `capture.log`, 원본 캡처를 보존한다. 캡처가 실패해도 테스트 실패 원인을 확인할 수 있다.
+- `validation/visual/scene_rebuild_*.log`: 씬 생성 코드 수정 후 Unity 재생성 로그. Windows에서
+  Editor가 로그를 잠시 점유해도 임시 디렉터리 삭제 오류로 수정이 중단되지 않도록 보존한다.
+- `generated/images/visual_repair/round_XX/`: 회차별 재생성 PNG와 해당 스프라이트 시트.
+- `validation/visual/round_XX/`: 재생성 후 이미지 초안·검증 결과의 불변 스냅샷.
+- `game/asset_binding_manifest_visual.json`, `game/integrated_game_visual.json`:
+  재생성된 이미지를 반영한 통합 계약과 Unity 프로젝트 바인딩.
+- `target_image`: 기존 계약과의 호환을 위해 필드는 유지하지만 기본 모드에서는 `null`
 
-## 모델과 검증 전용 목표 이미지 생성기
+`timing_seconds.review`는 VLM 판독 시간이고, `repair_and_validation`은 Codex 수정,
+Unity 씬 재생성·컴파일·활성화된 기능 검증 시간이다. 전체 검증 시간에는 캡처와 초기
+검증도 포함한다.
+Codex CLI를 사용하면 각 회차의 `token_usage.review`와 `token_usage.repair`에
+입력·캐시 입력·출력·추론 출력·전체 토큰 수를 기록한다. CLI가 사용량을 반환하지 않으면
+추정치를 넣지 않고 해당 필드를 생략한다.
 
-- 기본 VLM API 이름: `qwen3-vl-4b-instruct-q4-k-m`
-- provider: `LLM_VISUAL_VALIDATION_PROVIDER=local`
-- 출력 상한: `LLM_VISUAL_VALIDATION_MAX_TOKENS=768` (허용 범위 256~2048)
-- 응답 형식 재시도: `LLM_VISUAL_VALIDATION_RESPONSE_ATTEMPTS=2` (허용 범위 1~3)
-- 교체: `LLM_VISUAL_VALIDATION_MODEL`과 provider를 바꾼다. 현재 이미지 content block은
-  `local` 또는 `openai` provider를 지원한다.
-- 전송 형식: 기존 `LLMSettings`와 OpenAI-compatible provider의 multimodal content block을 사용한다.
-- 코드 수정 LLM: 기존 `LLM_FEATURE_CHECKLIST_REPAIR_PROVIDER` 또는
-  `MAINFLOW_FEATURE_PROVIDER` 설정을 그대로 사용한다.
+## Legacy: 목표 이미지 비교
 
-Qwen3-VL은 이미지를 **판독**하고, 목표 화면은 `RunNodeLLMVisualTargetGenerator`가
-`run_node_llm(output="image")`로 만든다. 기본 별칭은 `sd_turbo`이며 다음 값만 사용한다.
+과거 방식은 `MAINFLOW_VISUAL_REVIEW_MODE=legacy`를 명시했을 때만 사용한다.
+이 모드는 별도 목표 이미지를 생성해 `target.png`에 저장하고, 목표·현재 화면 두 장과
+`Visual Checklist Legacy.md`를 VLM에 전달한다. 기본 웹 설정에는 Legacy 목표 이미지
+선택 항목을 표시하지 않는다. 세부 이력과 사용법은
+[VisualValidationLegacy.md](VisualValidationLegacy.md)에 보존했다.
 
-- `MAINFLOW_VISUAL_TARGET_AI=sd_turbo`
-- `MAINFLOW_VISUAL_TARGET_SIZE=512x288`
-- `MAINFLOW_VISUAL_TARGET_STEPS=2`
+## 별도 Visual Quality Report
 
-이 경로는 `MAINFLOW_IMAGE_BACKEND`, `mainflow/image_backends.py`, `image_draft`, 에셋 manifest를
-읽거나 수정하지 않는다. 생성 원본과 고정 비교본은 모두 `validation` category에 기록되며 Unity
-에셋 적용기의 입력으로 전달되지 않는다. 따라서 기존 게임 에셋 이미지 생성 기능과 독립적이다.
-
-LocalAI에는 `LocalAI/preload-visual.yaml`을 선택한다. 이 구성은 코드 모델과 VLM을 모두
-등록하고, 활성 backend를 한 번에 하나만 유지하여 VRAM을 공유한다.
-
-```powershell
-$env:LOCALAI_PRELOAD_MODELS_CONFIG = "/configuration/preload-visual.yaml"
-docker compose -f compose.yaml -f LocalAI/compose.yaml up -d --force-recreate Local-AIModel
-```
-
-## Unity와 Docker 제한
-
-캡처 프로세스는 `-nographics`를 사용하지 않는다. 기본 `compose.yaml`의 mainflow 컨테이너에는
-Unity Editor와 그래픽 세션이 없으므로 실제 캡처를 실행할 수 없다. LocalWeb 전용 Compose는
-Unity Linux Editor, WebGL Build Support와 Xvfb를 포함하며, 컨테이너에서 Unity 라이선스를
-활성화하면 같은 캡처 명령을 Docker 안에서 실행한다. 호스트 Python 실행 방식에서는
-`UNITY_EDITOR_PATH`가 설정된 호스트 Editor를 사용한다. VLM은 LocalAI Docker에서 독립적으로
-실행할 수 있다.
-
-## 결과 파일
-
-- `validation/visual_validation_result.json`: 모드, 상태, 모델, 회차별 점수/finding/수정 파일
-- `validation/visual_target_source_*.png`: `run_node_llm`이 만든 검증 전용 원본
-- `validation/visual/target.png`: 목표 화면
-- `validation/visual/attempt_N.png`: 회차별 Unity 실제 캡처
-
-비활성 실행도 `visual_validation_result.json`에 `mode=disabled`, `status=skipped`를 남긴다.
-
-## 실제 통합 검증 기록
-
-2026-10-30에 Windows Unity 6000.3.20f1과 LocalAI v4.11.0에서 다음을 확인했다.
-
-- Qwen3-VL Q4_K_M 본체와 Q8 vision projector 다운로드 및 해시 검증 완료
-- workspace PNG 두 장을 넣은 `/v1/chat/completions` vision 요청 성공
-- 공통 `VisualVLMReviewer`가 압축 JSON을 계약 형식으로 확장해 VC01~VC10을 모두 반환
-- Unity Play Mode에서 RenderTexture로 1280×720 화면 캡처 후 PNG 변환 성공
-- 같은 Unity 캡처를 목표/현재 화면으로 비교한 결과: `passed`, 80점, finding 0개
-
-실측 과정에서 긴 JSON의 무제한 생성이 300초를 넘는 문제가 있어 VLM 출력 상한을 추가했고,
-로컬 모델의 `pass/fail/unknown/critical` 표현을 정식 계약 상태로 정규화했다. Unity
-`ScreenCaptureModule` 참조 문제를 피하기 위해 캡처는 Core RenderTexture → PPM → Pillow PNG
-경로를 사용한다. 통합 증거는 테스트 프로젝트의
-`validation/visual/integration_test_result.json`과 ArtifactManager manifest에 기록된다.
+`--visual-quality-report`는 정적·연속 프레임을 평가하는 읽기 전용 보고서로,
+이 시각 검증의 자동 수정 및 최종 통과 판정과 독립적이다.

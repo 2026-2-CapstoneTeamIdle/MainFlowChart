@@ -41,3 +41,6 @@ unity_template/[Uu]ser[Ss]ettings/
 unity_template/[Mm]emoryCaptures/
 unity_template/[Rr]ecordings/
 unity_template/[Bb]uilds/
+
+# Locally generated reference images
+output/imagegen/

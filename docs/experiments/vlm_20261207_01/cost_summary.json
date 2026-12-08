@@ -1,0 +1,27 @@
+{
+  "currency": "USD",
+  "pricing_basis": "https://developers.openai.com/api/docs/pricing",
+  "pricing_per_million_tokens": {
+    "input_text": 5.0,
+    "input_image": 8.0,
+    "output_image": 30.0
+  },
+  "initial_generation": {
+    "successful_image_requests": 15,
+    "input_text_tokens": 2257,
+    "input_image_tokens": 6144,
+    "output_image_tokens": 5913,
+    "estimated_cost_usd": 0.237827
+  },
+  "visual_repair": {
+    "successful_image_requests": 7,
+    "input_text_tokens": 1535,
+    "input_image_tokens": 0,
+    "output_image_tokens": 2785,
+    "estimated_cost_usd": 0.091225
+  },
+  "total_estimated_image_cost_usd": 0.329052,
+  "elevenlabs_reported_sfx_credits": 110,
+  "elevenlabs_music_usage": "not_reported",
+  "codex_cli_billed_cost": "not_available"
+}

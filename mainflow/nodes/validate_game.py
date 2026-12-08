@@ -298,7 +298,10 @@ def validate_game_node(
                 max_retries=(
                     0
                     if (dynamic_checklists and not strict_dynamic_checklists)
-                    or os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
+                    or (
+                        os.environ.get("MAINFLOW_CODEX_STATIC_CHECKLISTS") == "1"
+                        and not strict_dynamic_checklists
+                    )
                     else int(os.environ.get("MAINFLOW_FEATURE_CHECKLIST_RETRIES", "10"))
                 ),
             )

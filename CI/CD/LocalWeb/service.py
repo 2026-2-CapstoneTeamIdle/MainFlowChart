@@ -182,20 +182,21 @@ MODEL_ROLES: dict[str, ModelRole] = {
         default_model="qwen2.5-coder-7b-q5-k-m",
     ),
     "visual_validation": ModelRole(
-        "플레이 화면 비교(VLM)",
-        "목표 이미지와 Unity 캡처를 비교합니다.",
+        "플레이 화면 평가(VLM)",
+        "Unity 캡처를 시각 체크리스트와 사용자 요청에 따라 평가합니다.",
         "LLM_VISUAL_VALIDATION_PROVIDER",
         "LLM_VISUAL_VALIDATION_MODEL",
-        providers=("local", "openai", "vastai"),
+        providers=("codex_cli", "local", "openai", "vastai"),
         local_models=LOCAL_VISION_MODELS,
-        default_model="qwen3-vl-4b-instruct-q4-k-m",
+        default_provider="codex_cli",
+        default_model="builder",
     ),
     "visual_target_image": ModelRole(
-        "검증용 목표 이미지",
-        "게임 에셋 백엔드와 별개인 비교 전용 목표 이미지를 생성합니다.",
+        "Legacy 검증용 목표 이미지",
+        "Legacy 비교 모드에서만 목표 이미지를 생성합니다.",
         "LLM_VISUAL_TARGET_IMAGE_PROVIDER",
         "LLM_VISUAL_TARGET_IMAGE_MODEL",
-        providers=("local", "vastai"),
+        providers=("openai", "local", "vastai"),
         local_models=LOCAL_IMAGE_MODELS,
         default_model="sd-turbo",
     ),
@@ -257,6 +258,17 @@ class UploadedImage(BaseModel):
     data_base64: str = Field(min_length=4)
 
 
+class GenerationOptions(BaseModel):
+    """Independent switches for one Generate run."""
+
+    image: bool = True
+    sound: bool = True
+    feature_validation: bool = True
+    feature_validation_retries: int = Field(default=10, ge=0, le=10)
+    visual_validation: bool = True
+    visual_repair_rounds: int = Field(default=3, ge=1, le=3)
+
+
 class GenerationRequest(BaseModel):
     mode: Literal["generate", "test-generate", "fast-track"]
     game_builder: Literal["pipeline", "codex_cli", "claude_code"] = "pipeline"
@@ -269,6 +281,7 @@ class GenerationRequest(BaseModel):
     agent_reasoning_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     agent_fast_mode: bool = False
     feature_checklist_count: Literal[10, 20, 30, 40, 50] = 10
+    options: GenerationOptions | None = None
     image_style: str
     mood_style: str
     genre: str
@@ -295,6 +308,8 @@ class GenerationRequest(BaseModel):
         validate_genre_condition_compatibility(self.genre, self.condition)
         if self.image_style == "Custom" and self.custom_image is None:
             raise ValueError("Custom image style requires a PNG/JPG reference")
+        if self.options is not None and self.game_builder == "pipeline":
+            raise ValueError("Checklist 기반 Generate에는 Codex CLI 또는 Claude Code가 필요합니다")
         if self.game_builder == "pipeline":
             self.agent_model = None
             self.agent_reasoning_effort = None
@@ -349,6 +364,7 @@ class WorkflowJob:
     agent_reasoning_effort: str | None = None
     agent_fast_mode: bool = False
     feature_checklist_count: int = 10
+    generation_options: dict[str, Any] | None = None
     output_directory: str | None = None
     revision_status: str = "idle"
     active_revision_id: str | None = None
@@ -438,6 +454,7 @@ class WorkflowJob:
                     "agent_reasoning_effort",
                     "agent_fast_mode",
                     "feature_checklist_count",
+                    "generation_options",
                     "output_directory",
                     "status",
                     "stage",
@@ -503,6 +520,7 @@ class WorkflowJob:
             ("독립 Validator AI", 98, "최종 품질 평가"),
             ("최종 에셋과 Unity 실행 증거", 96, "최종 요구사항 검증"),
             ("목표 화면과 Unity 캡처", 92, "시각 품질 검증"),
+            ("Unity 화면을 캡처해 시각 체크리스트", 92, "시각 품질 검증"),
             ("실제 이미지 백엔드가 없어 목표 이미지", 92, "시각 검증 정리"),
             ("검증을 통과한 이미지/사운드", 88, "에셋 적용"),
             ("사운드 에셋을 검증", 84, "사운드 검증"),
@@ -571,7 +589,7 @@ class WorkflowJob:
                     self.project_id = discovered_project_id
             feature_cards = _feature_dashboard(self, detail_feature_ids=detail_feature_ids)
             feature_validation_complete = bool(feature_cards) and all(
-                card["status"] == "passed" for card in feature_cards
+                card["status"] in {"passed", "skipped"} for card in feature_cards
             )
             elapsed = int(self.processing_seconds())
             if self.status in {"completed", "failed", "cancelled"}:
@@ -612,6 +630,7 @@ class WorkflowJob:
                 "agent_reasoning_effort": self.agent_reasoning_effort,
                 "agent_fast_mode": self.agent_fast_mode,
                 "feature_checklist_count": self.feature_checklist_count,
+                "generation_options": self.generation_options,
                 "status": self.status,
                 "stage": self.stage,
                 "features": list(self.features),
@@ -823,6 +842,9 @@ class WorkflowJobManager:
             agent_reasoning_effort=request.agent_reasoning_effort,
             agent_fast_mode=request.agent_fast_mode,
             feature_checklist_count=request.feature_checklist_count,
+            generation_options=request.options.model_dump()
+            if request.options is not None
+            else None,
             output_directory=request.output_directory,
         )
         with self.lock:
@@ -905,6 +927,7 @@ class WorkflowJobManager:
         job = WorkflowJob(job_id, saved.get("mode", "generate"), request_file, root)
         job.project_id = project_id
         job.game_builder = saved.get("game_builder", "codex_cli")
+        job.generation_options = saved.get("generation_options")
         job.status = (
             saved.get("status") if saved.get("status") in {"completed", "failed"} else "completed"
         )
@@ -958,6 +981,7 @@ class WorkflowJobManager:
                 "agent_reasoning_effort",
                 "agent_fast_mode",
                 "feature_checklist_count",
+                "generation_options",
                 "output_directory",
                 "status",
                 "stage",
@@ -1625,10 +1649,34 @@ class WorkflowJobManager:
             str(result_path),
             "--quiet-result",
         ]
-        if job.mode == "fast-track":
+        if job.generation_options is not None:
+            options = GenerationOptions.model_validate(job.generation_options)
+            command.append("--configurable-generate")
+            if not options.image:
+                command.append("--skip-image-assets")
+            if not options.sound:
+                command.append("--skip-sound-assets")
+            if not options.feature_validation:
+                command.append("--skip-feature-validation")
+            command.extend(
+                ("--feature-validation-retries", str(options.feature_validation_retries))
+            )
+            command.extend(("--visual-repair-rounds", str(options.visual_repair_rounds)))
+            command.append(
+                "--visual-validation" if options.visual_validation else "--skip-visual-validation"
+            )
+        elif job.mode == "fast-track":
             command.append("--fast-track")
         elif job.mode == "test-generate":
             command.append("--game-test")
+        elif environment.get("MAINFLOW_VISUAL_VALIDATION", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+            "enabled",
+        }:
+            command.append("--visual-validation")
         else:
             command.append("--skip-visual-validation")
         return_code = self._stream_process(job, command, environment)
@@ -1976,7 +2024,9 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
         summary["failure_stage"] = summary["failure_stage"] or "game_validation"
         failure_messages.extend(_error_messages(game_validation))
 
-    if not failure_messages and summary.get("mode") == "fast-track":
+    if not failure_messages and (
+        summary.get("mode") == "fast-track" or isinstance(payload.get("options"), dict)
+    ):
         for target in ("image", "sound"):
             asset_validation = payload.get(f"{target}_validation")
             if isinstance(asset_validation, dict) and asset_validation.get("status") != "passed":
@@ -1985,6 +2035,15 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
                 if not failure_messages:
                     failure_messages.append(f"{target} 에셋 검증을 통과하지 못했습니다.")
                 break
+
+    integrated = payload.get("integrated_game")
+    if (
+        not failure_messages
+        and isinstance(integrated, dict)
+        and integrated.get("status") == "failed"
+    ):
+        summary["failure_stage"] = "apply_assets_to_game"
+        failure_messages.append("Unity 프로젝트에 선택한 에셋을 적용하지 못했습니다.")
 
     visual_validation = payload.get("visual_validation")
     if (
@@ -2124,7 +2183,13 @@ def _feature_dashboard(
                         "action": str(criterion.get("action", "")),
                         "expected": str(criterion.get("expected", "")),
                         "evidence": str(criterion.get("evidence", "")),
-                        "status": str(result.get("status", "pending")),
+                        "status": (
+                            "skipped"
+                            if job.status == "completed"
+                            and job.generation_options is not None
+                            and not job.generation_options.get("feature_validation", True)
+                            else str(result.get("status", "pending"))
+                        ),
                         "message": str(result.get("message", "")),
                     }
                 )
@@ -2162,6 +2227,12 @@ def _feature_card_state(
     criteria_count: int,
     results: list[dict[str, Any]],
 ) -> tuple[str, str, str]:
+    if (
+        job.status == "completed"
+        and job.generation_options is not None
+        and not job.generation_options.get("feature_validation", True)
+    ):
+        return "skipped", "Unity 기능 검증 생략 · 컴파일 확인", "skipped"
     if results:
         statuses = {str(item.get("status", "error")) for item in results}
         all_passed = len(results) == criteria_count and statuses <= {"passed", "skipped"}

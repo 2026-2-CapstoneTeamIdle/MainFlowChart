@@ -59,6 +59,64 @@ class UnityAssetApplicator:
     def __init__(self, manager: ArtifactManager) -> None:
         self.manager = manager
 
+    def reapply_visual_images(
+        self,
+        project_id: str,
+        image_request: AssetGenerationRequest,
+        image_draft: ImageDraft,
+        validated_asset_ids: list[str],
+    ) -> list[str]:
+        """Stage replacement images without touching the existing sound bindings."""
+
+        project_root = self.manager.resolve_project_path(project_id, self.UNITY_PROJECT_ROOT)
+        manifest_path = project_root / self.MANIFEST_PATH
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Asset binding manifest is missing: {manifest_path}")
+        manifest: AssetBindingManifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = [entry for entry in manifest["entries"] if entry["asset_type"] != "image"]
+        warnings: list[str] = []
+        applied = self._stage_assets(
+            project_id,
+            "image",
+            image_request,
+            [asset for asset in image_draft["assets"] if asset["asset_id"] in validated_asset_ids],
+            set(validated_asset_ids),
+            entries,
+            warnings,
+            sprite_sheets=self._sprite_sheet_artifacts(image_draft),
+        )
+        missing = set(validated_asset_ids) - set(applied)
+        if missing:
+            raise RuntimeError(f"Replacement images were not applied: {sorted(missing)}")
+        manifest["entries"] = sorted(
+            entries, key=lambda item: (item["asset_type"], item["asset_id"])
+        )
+        manifest["image_style"] = (
+            image_draft.get("effective_image_style") or image_request["image_style"]
+        )
+        manifest["missing_required_asset_ids"] = [
+            item for item in manifest["missing_required_asset_ids"] if item not in applied
+        ]
+        manifest["suppressed_placeholder_image_asset_ids"] = [
+            item
+            for item in manifest.get("suppressed_placeholder_image_asset_ids", [])
+            if item not in applied
+        ]
+        manifest["warnings"].extend(warnings)
+        self._write_mutable(
+            project_id,
+            self.UNITY_PROJECT_ROOT / self.MANIFEST_PATH,
+            (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        )
+        self._write_mutable(
+            project_id,
+            self.UNITY_PROJECT_ROOT / self.REBUILD_REQUEST_PATH,
+            (
+                json.dumps({"reason": "visual_image_regeneration", "asset_ids": applied}) + "\n"
+            ).encode("utf-8"),
+        )
+        return applied
+
     def apply(
         self,
         project_id: str,

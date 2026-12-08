@@ -157,8 +157,13 @@ namespace TeamIdle.GameTemplate.Editor
                         continue;
                     }
 
-                    if (ModuleTypes.ContainsKey(attribute.ModuleId))
+                    if (ModuleTypes.TryGetValue(attribute.ModuleId, out var templateType))
                     {
+                        if (templateType == type)
+                        {
+                            continue;
+                        }
+
                         throw new InvalidOperationException(
                             $"Generated module cannot replace template module: {attribute.ModuleId}"
                         );

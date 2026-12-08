@@ -97,6 +97,10 @@ select:focus, input:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .secondary-button, .danger-button, .link-button { background: #eeede7; color: var(--ink); border: 1.5px solid var(--ink); border-radius: 2px; }
 .phase-badge, .key-state { border-color: #777; color: var(--ink); border-radius: 2px; background: #f0efe9; }
 .agent-settings, .agent-fast-toggle, .credential-box, .model-card, .auth-details { background: #f2f1eb; border-color: #aaa; border-radius: 2px; }
+.generation-options, .generation-option { background: #f2f1eb; border-color: #aaa; color: var(--ink); border-radius: 2px; }
+.generation-options legend { color: var(--ink); }
+.generation-option input { accent-color: var(--ink); }
+body.dark-mode .generation-options, body.dark-mode .generation-option { background: #30302c; color: var(--ink); border-color: #777; }
 .agent-settings legend, .agent-fast-toggle strong, .agent-fast-toggle small, .model-card__heading span, code { color: var(--ink); }
 .workflow-log, .codex-auth-output { background: #212121; color: #f5f5ed; border-radius: 2px; }
 .conversation-activity { margin-top: 28px; padding: 24px; border: 0; background: #fff; color: #111; box-shadow: none; border-radius: 4px; }

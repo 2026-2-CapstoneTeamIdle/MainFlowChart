@@ -1409,19 +1409,32 @@ def test_web_ui_keeps_feature_cards_and_exposes_reject_feedback() -> None:
     assert "renderChecklistCriterion" in script
 
 
+def test_web_ui_uses_one_generate_button_with_independent_options() -> None:
+    html = (LOCAL_WEB_ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    script = (LOCAL_WEB_ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    assert html.count('id="generate-button"') == 1
+    assert 'id="generation-options-toggle"' in html
+    for option in ("image", "sound", "feature-validation", "visual-validation"):
+        assert f'id="option-{option}"' in html
+    assert 'id="test-generate-button"' not in html
+    assert 'id="fast-track-button"' not in html
+    assert 'mode: "generate"' in script
+
+
 @pytest.mark.parametrize(
-    ("mode", "expected_flag"),
+    ("mode", "visual_enabled", "expected_flag"),
     [
-        ("generate", "--skip-visual-validation"),
-        ("test-generate", "--game-test"),
-        ("fast-track", "--fast-track"),
+        ("generate", False, "--skip-visual-validation"),
+        ("generate", True, "--visual-validation"),
+        ("test-generate", False, "--game-test"),
+        ("fast-track", False, "--fast-track"),
     ],
 )
 def test_web_generation_only_skips_optional_vlm(
-    tmp_path: Path, mode: str, expected_flag: str
+    tmp_path: Path, mode: str, visual_enabled: bool, expected_flag: str
 ) -> None:
     service = _load_service_module()
-    job_root = tmp_path / mode
+    job_root = tmp_path / f"{mode}-{visual_enabled}"
     job_root.mkdir()
     (job_root / "feature_preview.json").write_text(
         json.dumps({"logic_analysis_path": str(job_root / "approved.json")}), encoding="utf-8"
@@ -1439,7 +1452,9 @@ def test_web_generation_only_skips_optional_vlm(
     )
     manager = object.__new__(service.WorkflowJobManager)
     manager.settings = Mock()
-    manager.settings.process_environment.return_value = {}
+    manager.settings.process_environment.return_value = {
+        "MAINFLOW_VISUAL_VALIDATION": "1" if visual_enabled else "0"
+    }
 
     with (
         patch.object(manager, "_stream_process", return_value=1) as stream,
@@ -1453,8 +1468,9 @@ def test_web_generation_only_skips_optional_vlm(
     assert environment["MAINFLOW_FEATURE_CHECKLIST_TOTAL_ITEMS"] == "40"
     assert expected_flag in command
     assert ("--game-test" in command) == (mode == "test-generate")
-    assert ("--skip-visual-validation" in command) == (mode == "generate")
     assert ("--fast-track" in command) == (mode == "fast-track")
+    assert ("--visual-validation" in command) == (mode == "generate" and visual_enabled)
+    assert ("--skip-visual-validation" in command) == (mode == "generate" and not visual_enabled)
 
 
 def test_web_generation_request_checklist_count_choices() -> None:
@@ -1469,6 +1485,84 @@ def test_web_generation_request_checklist_count_choices() -> None:
         assert selected.feature_checklist_count == count
     with pytest.raises(ValueError):
         service.GenerationRequest(mode="generate", feature_checklist_count=15, **_request_payload())
+
+
+def test_generate_options_control_independent_workflow_switches(tmp_path: Path) -> None:
+    service = _load_service_module()
+    options = service.GenerationOptions(
+        image=False,
+        sound=True,
+        feature_validation=False,
+        feature_validation_retries=2,
+        visual_validation=True,
+        visual_repair_rounds=1,
+    )
+    request = service.GenerationRequest(
+        mode="generate", game_builder="codex_cli", options=options, **_request_payload()
+    )
+    assert request.options == options
+    assert service.MODEL_ROLES["visual_validation"].default_provider == "codex_cli"
+    with pytest.raises(ValueError, match="Checklist 기반 Generate"):
+        service.GenerationRequest(
+            mode="generate", game_builder="pipeline", options=options, **_request_payload()
+        )
+    with pytest.raises(ValueError):
+        service.GenerationOptions(feature_validation_retries=11)
+    with pytest.raises(ValueError):
+        service.GenerationOptions(visual_repair_rounds=4)
+
+    job_root = tmp_path / "options"
+    job_root.mkdir()
+    (job_root / "feature_preview.json").write_text(
+        json.dumps({"logic_analysis_path": str(job_root / "approved.json")}), encoding="utf-8"
+    )
+    request_file = job_root / "request.json"
+    request_file.write_text("{}", encoding="utf-8")
+    job = service.WorkflowJob(
+        job_id="option-job",
+        mode="generate",
+        request_file=request_file,
+        job_root=job_root,
+        generation_options=options.model_dump(),
+        status="running",
+        stage="workflow",
+    )
+    manager = object.__new__(service.WorkflowJobManager)
+    manager.settings = Mock()
+    manager.settings.process_environment.return_value = {}
+    with (
+        patch.object(manager, "_stream_process", return_value=1) as stream,
+        patch.object(service, "_summarize_workflow_result", return_value={"project_id": None}),
+        patch.object(service, "_append_workflow_summary"),
+    ):
+        manager._run_generation(job)
+    command = stream.call_args.args[1]
+    assert "--configurable-generate" in command
+    assert "--skip-image-assets" in command
+    assert "--skip-sound-assets" not in command
+    assert "--skip-feature-validation" in command
+    assert "--visual-validation" in command
+    assert command[command.index("--feature-validation-retries") + 1] == "2"
+    assert command[command.index("--visual-repair-rounds") + 1] == "1"
+
+
+def test_completed_job_marks_disabled_feature_checks_as_skipped(tmp_path: Path) -> None:
+    service = _load_service_module()
+    job = service.WorkflowJob(
+        job_id="skip-job",
+        mode="generate",
+        request_file=tmp_path / "request.json",
+        job_root=tmp_path,
+        status="completed",
+        generation_options=service.GenerationOptions(feature_validation=False).model_dump(),
+    )
+    assert service._feature_card_state(
+        job, checklist_exists=True, criteria_count=30, results=[]
+    ) == (
+        "skipped",
+        "Unity 기능 검증 생략 · 컴파일 확인",
+        "skipped",
+    )
 
 
 def test_settings_store_never_returns_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
