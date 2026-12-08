@@ -1592,6 +1592,42 @@ def test_settings_store_never_returns_api_key(tmp_path: Path, monkeypatch: pytes
     assert "test-secret-key" not in (state_root / "settings.json").read_text(encoding="utf-8")
 
 
+def test_hidden_model_role_is_preserved_when_web_omits_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _load_service_module()
+    state_root = tmp_path / ".localweb"
+    monkeypatch.setattr(service, "LOCAL_WEB_STATE_ROOT", state_root)
+    monkeypatch.setattr(service, "SETTINGS_PATH", state_root / "settings.json")
+    monkeypatch.setattr(service, "SECRETS_PATH", state_root / "secrets.env")
+
+    store = service.LocalWebSettingsStore()
+    roles = store.load_roles()
+    hidden = service.RoleSelection(provider="openai", model="gpt-image-2.5-sunburst")
+    roles["visual_target_image"] = hidden
+    store.save(service.ModelSettingsUpdate(roles=roles, api_keys={"openai": "test-secret-key"}))
+
+    visible_roles = {
+        name: selection
+        for name, selection in store.load_roles().items()
+        if name != "visual_target_image"
+    }
+    visible_roles["visual_validation"] = service.RoleSelection(
+        provider="codex_cli", model="gpt-5.6-luna"
+    )
+    store.save(service.ModelSettingsUpdate(roles=visible_roles))
+
+    saved_roles = store.load_roles()
+    assert saved_roles["visual_target_image"] == hidden
+    assert saved_roles["visual_validation"].model == "gpt-5.6-luna"
+    persisted = json.loads((state_root / "settings.json").read_text(encoding="utf-8"))
+    assert persisted["roles"]["visual_target_image"] == hidden.model_dump()
+
+    del visible_roles["visual_validation"]
+    with pytest.raises(ValueError, match="roles mismatch"):
+        service.ModelSettingsUpdate(roles=visible_roles)
+
+
 def test_preview_and_confirmed_logic_use_identical_features(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

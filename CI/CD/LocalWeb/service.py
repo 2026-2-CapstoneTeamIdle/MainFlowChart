@@ -202,6 +202,8 @@ MODEL_ROLES: dict[str, ModelRole] = {
     ),
 }
 
+HIDDEN_MODEL_ROLES = frozenset({"visual_target_image"})
+
 SECRET_ENVIRONMENTS = {
     "openai": "OPENAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
@@ -234,9 +236,10 @@ class ModelSettingsUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_roles(self) -> ModelSettingsUpdate:
-        if set(self.roles) != set(MODEL_ROLES):
-            missing = sorted(set(MODEL_ROLES) - set(self.roles))
-            extra = sorted(set(self.roles) - set(MODEL_ROLES))
+        required_roles = set(MODEL_ROLES) - HIDDEN_MODEL_ROLES
+        missing = sorted(required_roles - set(self.roles))
+        extra = sorted(set(self.roles) - set(MODEL_ROLES))
+        if missing or extra:
             raise ValueError(f"roles mismatch; missing={missing}, extra={extra}")
         for role_name, selection in self.roles.items():
             definition = MODEL_ROLES[role_name]
@@ -723,7 +726,9 @@ class LocalWebSettingsStore:
                     f"{MODEL_ROLES[role_name].label}에 {selection.provider}를 사용하려면 "
                     f"{required_key}를 먼저 등록해야 합니다."
                 )
-        payload = {"roles": {name: value.model_dump() for name, value in update.roles.items()}}
+        roles = self.load_roles()
+        roles.update(update.roles)
+        payload = {"roles": {name: value.model_dump() for name, value in roles.items()}}
         _atomic_write_json(SETTINGS_PATH, payload)
         existing_secrets.update(supplied_secrets)
         _write_secrets(existing_secrets)
