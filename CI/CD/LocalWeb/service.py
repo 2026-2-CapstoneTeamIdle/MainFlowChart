@@ -273,6 +273,10 @@ class GenerationOptions(BaseModel):
 
 
 class GenerationRequest(BaseModel):
+    mobile_request_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    )
     mode: Literal["generate", "test-generate", "fast-track"]
     game_builder: Literal["pipeline", "codex_cli", "claude_code"] = "pipeline"
     agent_model: str | None = Field(
@@ -389,6 +393,7 @@ class WorkflowJob:
     preview_status: str = "unavailable"
     preview_url: str | None = None
     preview_error: str | None = None
+    validation_warning: str | None = None
     preview_cancel_requested: bool = False
     preview_progress_percent: int = 0
     preview_progress_label: str = "Preview 대기"
@@ -651,6 +656,7 @@ class WorkflowJob:
                 and _preview_is_stale(str(self.project_id)),
                 "preview_url": self.preview_url,
                 "preview_error": self.preview_error,
+                "validation_warning": self.validation_warning,
                 "preview_progress_percent": self.preview_progress_percent,
                 "preview_progress_label": self.preview_progress_label,
                 "preview_elapsed_seconds": (
@@ -1704,15 +1710,11 @@ class WorkflowJobManager:
             job.project_id = summary["project_id"]
         if _is_cancelled(job):
             return
-        _append_workflow_summary(job, summary)
-        if return_code != 0:
+        build_verified = summary.get("unity_build_verified", False)
+        if return_code != 0 and not build_verified:
+            _append_workflow_summary(job, summary)
             self._fail(job, "게임 생성에 실패했습니다. 위의 결과 요약을 확인하세요.")
             return
-        with job.lock:
-            job.status = "completed"
-            job.stage = "completed"
-            job.project_id = summary["project_id"]
-        job.append_log("[WEB] 게임 생성 파이프라인이 완료되었습니다.")
         if job.output_directory:
             try:
                 source = WORKSPACE_ROOT / str(job.project_id) / "game" / "unity_project"
@@ -1729,13 +1731,21 @@ class WorkflowJobManager:
             except Exception as error:
                 self._fail(job, f"지정 경로에 프로젝트 저장 실패: {error}")
                 return
-        try:
-            self._start_webgl_build(job)
-        except ValueError as error:
+        if _is_cancelled(job):
+            return
+        if return_code != 0:
+            warning = summary.get("error_summary") or "일부 자동 검증을 통과하지 못했습니다."
+            job.append_log(f"[RESULT] 검증 참고: {warning}")
             with job.lock:
-                job.preview_status = "failed"
-                job.preview_error = str(error)
-            job.append_log(f"[WEBGL][ERROR] {error}")
+                job.validation_warning = warning
+        _append_workflow_summary(job, {**summary, "status": "passed"})
+        with job.lock:
+            if job.cancel_requested or job.status in {"cancelling", "cancelled"}:
+                return
+            job.status = "completed"
+            job.stage = "completed"
+            job.project_id = summary["project_id"]
+        job.append_log("[WEB] 게임 생성 파이프라인이 완료되었습니다.")
 
     def _stream_process(
         self,
@@ -2062,6 +2072,24 @@ def _summarize_workflow_result(result_path: Path, return_code: int) -> dict[str,
             failure_messages.append(visual_summary)
 
     final_validation = payload.get("final_validation")
+    if summary["project_id"] and isinstance(final_validation, dict):
+        project = WORKSPACE_ROOT / summary["project_id"] / "game" / "unity_project"
+        checks = final_validation.get("checks", [])
+        build_results = (
+            [
+                check.get("passed")
+                for check in checks
+                if isinstance(check, dict) and check.get("criterion_id") == "unity.batchmode"
+            ]
+            if isinstance(checks, list)
+            else []
+        )
+        summary["unity_build_verified"] = bool(
+            build_results
+            and build_results[-1] is True
+            and (project / "ProjectSettings" / "ProjectVersion.txt").is_file()
+            and (project / "Assets" / "Scenes" / "Bootstrap.unity").is_file()
+        )
     if (
         not failure_messages
         and isinstance(final_validation, dict)

@@ -30,7 +30,12 @@ if (-not $bridgeHealthy) {
 
 Push-Location $repoRoot
 try {
-    docker compose -f 'CI/CD/LocalWeb/compose.yaml' up --build -d
+    $composeArgs = @()
+    $envFile = Join-Path $repoRoot '.env'
+    if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+        $composeArgs += @('--env-file', $envFile)
+    }
+    docker compose @composeArgs -f 'CI/CD/LocalWeb/compose.yaml' up --build -d
     if ($LASTEXITCODE -ne 0) {
         throw "Docker Compose 빌드에 실패했습니다. 종료 코드: $LASTEXITCODE"
     }

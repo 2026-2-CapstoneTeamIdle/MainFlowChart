@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>겜만툴 · 게임 요청 보내기</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/form.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><strong>겜만툴</strong><h1>게임 요청 보내기</h1><p>조건과 사진을 보내면 데스크톱에 프로젝트 초안이 추가됩니다.</p></header>
+    <form id="request">
+      <fieldset id="fields">
+        <div class="grid">
+          <label>게임 장르<select name="genre"><option>플랫포머</option><option>타워 디펜스</option><option>카드</option><option>뱀서류</option></select></label>
+          <label>시점<select name="viewpoint"><option>사이드뷰</option><option>탑다운</option><option>쿼터뷰</option><option>고정 화면</option></select></label>
+          <label>이미지 스타일<select name="image_style"><option>Pixel Art</option><option>Anime</option><option>Cartoon</option><option>Realistic</option><option>Low Poly</option><option>Custom</option></select></label>
+          <label>분위기 스타일<select name="mood_style"><option>Cyberpunk</option><option>Medieval</option><option>Modern</option><option selected>Fantasy</option><option>Horror</option><option>Cozy</option></select></label>
+        </div>
+        <label>Condition<textarea name="condition" rows="5" maxlength="4000" required placeholder="어떤 게임을 만들고 싶나요?"></textarea></label>
+        <section aria-labelledby="photo-label">
+          <h2 id="photo-label">참고 사진 <small>선택 · 최대 10 MiB</small></h2>
+          <div class="photo">
+            <img id="preview" alt="선택한 참고 사진" hidden>
+            <span id="empty">사진을 선택해 주세요.</span>
+            <div class="photo-actions">
+              <button id="pick" type="button">사진 선택</button>
+              <button id="remove" type="button" hidden>제거</button>
+            </div>
+            <input id="photo" type="file" accept="image/*" hidden>
+          </div>
+        </section>
+        <button class="send" type="submit">데스크톱에 보내기</button>
+      </fieldset>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="tracking" hidden aria-labelledby="tracking-title">
+      <h2 id="tracking-title">내 요청 진행 상태</h2>
+      <div class="tracking-label"><span id="tracking-phase"></span><span id="tracking-percent"></span></div>
+      <progress id="tracking-bar" max="100" value="0" aria-label="게임 생성 진행률"></progress>
+      <p id="tracking-notice" role="status"></p>
+    </section>
+    <button type="button" id="again" hidden>새 요청 보내기</button>
+  </main>
+</body>
+</html>

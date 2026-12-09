@@ -9,6 +9,10 @@
   if (!Array.isArray(projects)) projects = [];
   projects = projects.filter(p => p && typeof p.id === "string" && typeof p.name === "string");
   let selected = null;
+  window.getMobileRequestId = () => {
+    const project = projects.find(item => item.id === selected);
+    return project?.id.startsWith("mobile-") ? project.id.slice("mobile-".length) : null;
+  };
   let submitting = false;
   let renameInput = null;
   let pendingDeleteId = null;
@@ -651,7 +655,8 @@
     folderStatus.textContent = project.localFolderName
       ? localFolders.has(project.id) ? `선택한 폴더: ${project.localFolderName}` : `${project.localFolderName} — 페이지가 새로 열렸으므로 폴더를 다시 선택하세요.`
       : "기본 저장 위치를 사용합니다.";
-    updateAgentHarnessSettings({ restore: project.draft || {} }); updateCustomImageState();
+    updateAgentHarnessSettings({ restore: project.draft || {} });
+    restoreReferencePhoto(project.referencePhoto || null);
     featurePanel.classList.add("is-hidden");
     resultSummary.hidden = true;
     featureSearch.value = "";
@@ -739,6 +744,148 @@
     for (const button of list.querySelectorAll("button")) button.disabled = submitting;
   });
   if (projects.length) select(projects[projects.length - 1].id); else create();
+  const intakeDialog = document.querySelector("#mobile-intake-dialog");
+  const intakeStatus = document.querySelector("#mobile-intake-status");
+  const intakeQR = document.querySelector("#mobile-intake-qr");
+  const intakeLink = document.querySelector("#mobile-intake-link");
+  let intakeReady = false;
+  let receivingMobile = false;
+
+  async function configureMobileIntake() {
+    const config = await api("/api/mobile-intake/config");
+    intakeReady = config.enabled;
+    intakeQR.hidden = !intakeReady;
+    intakeLink.hidden = !intakeReady;
+    if (intakeReady) {
+      intakeQR.src = "/api/mobile-intake/qr";
+      intakeLink.querySelector("a").href = config.url;
+      intakeStatus.textContent = "QR을 스캔해 보내면 프로젝트 목록에 초안이 추가됩니다.";
+    } else {
+      intakeStatus.textContent = "Vercel 접수 주소와 접수 토큰을 설정한 뒤 WebUI를 다시 시작해 주세요.";
+    }
+  }
+
+  const intakeOpen = document.querySelector("#mobile-intake-open");
+  const intakeTitlebar = document.querySelector("#mobile-intake-titlebar");
+  let qrDrag = null;
+
+  function positionIntakeDialog(left, top) {
+    const rect = intakeDialog.getBoundingClientRect();
+    const viewport = document.documentElement;
+    const maxLeft = Math.max(0, viewport.clientWidth - rect.width);
+    const maxTop = Math.max(0, viewport.clientHeight - rect.height);
+    intakeDialog.style.inset = `${Math.max(0, Math.min(top, maxTop))}px auto auto ${Math.max(0, Math.min(left, maxLeft))}px`;
+  }
+
+  function keepIntakeDialogVisible() {
+    if (!intakeDialog.open) return;
+    const { left, top } = intakeDialog.getBoundingClientRect();
+    positionIntakeDialog(left, top);
+  }
+
+  intakeTitlebar.addEventListener("pointerdown", event => {
+    if (qrDrag || !event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
+    const { left, top } = intakeDialog.getBoundingClientRect();
+    qrDrag = { id: event.pointerId, x: event.clientX - left, y: event.clientY - top };
+    intakeTitlebar.setPointerCapture(event.pointerId);
+    intakeDialog.classList.add("is-dragging");
+  });
+  intakeTitlebar.addEventListener("pointermove", event => {
+    if (qrDrag?.id !== event.pointerId) return;
+    positionIntakeDialog(event.clientX - qrDrag.x, event.clientY - qrDrag.y);
+  });
+  intakeTitlebar.addEventListener("lostpointercapture", event => {
+    if (qrDrag?.id !== event.pointerId) return;
+    qrDrag = null;
+    intakeDialog.classList.remove("is-dragging");
+  });
+  window.addEventListener("resize", keepIntakeDialogVisible);
+  new ResizeObserver(keepIntakeDialogVisible).observe(intakeDialog);
+
+  document.querySelector("#mobile-intake-close").addEventListener("click", () => intakeDialog.close());
+  intakeDialog.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      intakeDialog.close();
+    }
+  });
+  intakeDialog.addEventListener("close", () => {
+    if (qrDrag && intakeTitlebar.hasPointerCapture(qrDrag.id)) {
+      intakeTitlebar.releasePointerCapture(qrDrag.id);
+    }
+    qrDrag = null;
+    intakeDialog.classList.remove("is-dragging");
+    intakeOpen.setAttribute("aria-expanded", "false");
+  });
+
+  intakeOpen.addEventListener("click", () => {
+    if (intakeDialog.open) {
+      intakeDialog.close();
+      return;
+    }
+    intakeDialog.show();
+    intakeOpen.setAttribute("aria-expanded", "true");
+    keepIntakeDialogVisible();
+    void configureMobileIntake().then(receiveMobileRequests).catch(error => {
+      intakeStatus.textContent = error.message;
+    });
+  });
+
+  window.addEventListener("mainflow:reference-removed", () => {
+    const project = projects.find(item => item.id === selected);
+    if (!project?.referencePhoto) return;
+    delete project.referencePhoto;
+    persist();
+  });
+
+  async function receiveMobileRequests() {
+    if (!intakeReady || receivingMobile || submitting) return;
+    receivingMobile = true;
+    try {
+      const { requests, unavailable } = await api("/api/mobile-intake/requests");
+      let added = 0;
+      let receiptFailed = false;
+      for (const request of requests) {
+        const id = "mobile-" + request.id;
+        if (!projects.some(project => project.id === id)) {
+          const project = {
+            id, name: `모바일 요청 · ${request.draft.genre}`,
+            draft: { ...defaults, ...request.draft },
+          };
+          if (request.photo_type) {
+            const type = request.photo_type;
+            project.referencePhoto = {
+              url: `/api/mobile-intake/photo/${request.id}?media_type=${encodeURIComponent(type)}`,
+              type, name: type === "image/png" ? "모바일 참고 사진.png" : "모바일 참고 사진.jpg",
+            };
+          }
+          // Confirm receipt only after the browser has saved the new project.
+          localStorage.setItem(key, JSON.stringify([...projects, project]));
+          projects.push(project);
+          added += 1;
+          renderList();
+        }
+        try {
+          await api("/api/mobile-intake/receipt", { method: "POST", body: JSON.stringify({ id: request.id }) });
+        } catch {
+          receiptFailed = true;
+        }
+      }
+      if (added) showToast(`모바일 요청 ${added}개를 프로젝트 목록에 추가했습니다.`);
+      if (unavailable) intakeStatus.textContent = `참고 사진을 가져오지 못한 요청이 ${unavailable}개 있습니다. 다시 확인하는 중입니다.`;
+      else if (receiptFailed) intakeStatus.textContent = "수신 확인을 다시 보내는 중입니다.";
+      else intakeStatus.textContent = "QR을 스캔해 보내면 프로젝트 목록에 초안이 추가됩니다.";
+    } catch (error) {
+      intakeStatus.textContent = error.message;
+    } finally {
+      receivingMobile = false;
+    }
+  }
+
+  void configureMobileIntake().then(receiveMobileRequests).catch(error => {
+    intakeStatus.textContent = error.message;
+  });
+  window.setInterval(receiveMobileRequests, 3500);
   window.setInterval(pollOtherProjects, 3000);
   void pollOtherProjects();
   try {

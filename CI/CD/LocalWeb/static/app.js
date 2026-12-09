@@ -446,9 +446,58 @@ function notifyJobMilestone(job, milestone) {
   );
 }
 
+let receivedReferencePhoto = null;
+let referencePreviewUrl = null;
+const referencePreview = document.querySelector("#custom-image-preview");
+const referenceName = document.querySelector("#custom-image-name");
+const referenceRemove = document.querySelector("#custom-image-remove");
+const referencePick = document.querySelector("#custom-image-pick");
+
+function refreshReferencePreview() {
+  if (referencePreviewUrl) URL.revokeObjectURL(referencePreviewUrl);
+  const file = customImage.files[0];
+  referencePreviewUrl = file ? URL.createObjectURL(file) : null;
+  const source = referencePreviewUrl || receivedReferencePhoto?.url;
+  if (source) referencePreview.src = source;
+  else referencePreview.removeAttribute("src");
+  referencePreview.hidden = !source;
+  referenceRemove.hidden = !source;
+  referenceName.textContent = file?.name || receivedReferencePhoto?.name || "선택된 파일 없음";
+  updateCustomImageState();
+}
+
+function restoreReferencePhoto(photo) {
+  receivedReferencePhoto = photo;
+  refreshReferencePreview();
+}
+
+referencePick.addEventListener("click", () => customImage.click());
+customImage.addEventListener("change", () => {
+  const file = customImage.files[0];
+  if (file && (!["image/png", "image/jpeg"].includes(file.type) || file.size > 10 * 1024 * 1024)) {
+    customImage.value = "";
+    showToast("10 MiB 이하의 PNG 또는 JPG 파일을 선택해 주세요.", true);
+  }
+  refreshReferencePreview();
+});
+referenceRemove.addEventListener("click", () => {
+  customImage.value = "";
+  restoreReferencePhoto(null);
+  window.dispatchEvent(new Event("mainflow:reference-removed"));
+  referencePick.focus();
+});
+
+async function getReferenceFile() {
+  if (customImage.files[0]) return customImage.files[0];
+  if (!receivedReferencePhoto) return null;
+  const response = await fetch(receivedReferencePhoto.url);
+  if (!response.ok) throw new Error("휴대폰에서 받은 참고 사진을 찾지 못했습니다. 사진을 다시 첨부해 주세요.");
+  return new File([await response.blob()], receivedReferencePhoto.name, { type: receivedReferencePhoto.type });
+}
+
 function updateCustomImageState() {
   const customSelected = imageStyle.value === "Custom";
-  customImage.required = customSelected;
+  customImage.required = customSelected && !receivedReferencePhoto;
   customImageHelp.textContent = customSelected
     ? "Custom 스타일에는 PNG/JPG 참고 이미지가 반드시 필요하며, 이 이미지의 그림체로 생성합니다."
     : "첨부하면 이 이미지의 그림체를 분석해 선택한 스타일보다 우선 적용합니다. 캐릭터·구도는 복사하지 않습니다.";
@@ -904,6 +953,17 @@ async function fileToPayload(file) {
 }
 
 async function startJob() {
+  const genre = requestForm.elements.namedItem("genre");
+  if (genre.selectedOptions[0]?.hidden) {
+    showToast("현재 이 장르는 새로 생성할 수 없습니다. 다른 장르를 선택해 주세요.", true);
+    genre.focus();
+    return;
+  }
+  if (customImage.required && !customImage.files[0]) {
+    showToast("Custom 스타일에는 PNG/JPG 참고 사진이 필요합니다.", true);
+    referencePick.focus();
+    return;
+  }
   if (!requestForm.reportValidity()) return;
   if (notificationSettingEnabled()) void prepareCompletionNotifications({ requestPermission: true });
   const form = new FormData(requestForm);
@@ -930,6 +990,7 @@ async function startJob() {
     await saveModels({ quiet: true });
     const payload = {
       mode: "generate",
+      mobile_request_id: window.getMobileRequestId?.() || null,
       options: {
         image: document.querySelector("#option-image").checked,
         sound: document.querySelector("#option-sound").checked,
@@ -947,7 +1008,7 @@ async function startJob() {
       feature_checklist_count: Number(form.get("feature_checklist_count")),
       condition: form.get("condition"),
       output_directory: document.querySelector("#output-directory").dataset.localFolder === "true" ? null : form.get("output_directory")?.trim() || null,
-      custom_image: await fileToPayload(customImage.files[0]),
+      custom_image: await fileToPayload(await getReferenceFile()),
     };
     const job = await api("/api/jobs", { method: "POST", body: JSON.stringify(payload) });
     currentJobId = job.job_id;
@@ -1205,14 +1266,16 @@ function renderResultSummary(job) {
       !options.visual_validation && "시각 검증",
     ].filter(Boolean) : [];
     resultSummaryTitle.textContent = fastTrack ? "Fast Track 초안이 생성됐습니다." : "게임 생성이 완료됐습니다.";
-    resultSummaryMessage.textContent = options
+    resultSummaryMessage.textContent = job.validation_warning
+      ? "Unity 프로젝트를 생성했습니다. 기능·에셋·품질 검증에서 남은 항목은 작업 기록에 표시됩니다."
+      : options
       ? skipped.length ? `선택한 과정으로 Unity 프로젝트를 생성했습니다. 생략한 항목: ${skipped.join(", ")}.` : "Unity 프로젝트 생성과 모든 선택 검증을 마쳤습니다."
       : fastTrack
         ? "체크리스트를 기준으로 Unity 프로젝트를 생성하고 에셋을 적용했습니다. Unity Test Framework와 게임 품질 검증은 실행하지 않았으므로 Editor에서 직접 확인해 주세요."
         : "Unity 프로젝트 생성과 검증을 마쳤습니다. 생성된 게임의 플레이 흐름을 확인해 보세요.";
-    resultSummaryDetail.textContent = hasProject
+    resultSummaryDetail.textContent = job.validation_warning || (hasProject
       ? "바꾸고 싶은 부분이 있다면 아래 채팅으로 추가 요청을 보낼 수 있습니다."
-      : "생성 결과와 세부 검증 내역은 위 작업 기록에서 확인할 수 있습니다.";
+      : "생성 결과와 세부 검증 내역은 위 작업 기록에서 확인할 수 있습니다.");
   } else if (job.status === "cancelled") {
     resultSummaryTitle.textContent = "게임 생성이 중단됐습니다.";
     resultSummaryMessage.textContent = "요청한 작업이 완료되기 전에 중단됐습니다. 위 작업 기록에서 진행된 단계까지 확인할 수 있습니다.";

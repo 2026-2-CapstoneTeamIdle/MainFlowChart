@@ -7,15 +7,22 @@
     <link rel="icon" type="image/png" href="/static/assets/favicon.png?v=20261127" />
     <link rel="stylesheet" href="/static/styles.css?v=20261204-generate-options" />
     <script src="/static/app.js?v=20261204-generate-options" defer></script>
-    <link rel="stylesheet" href="/static/conversation.css?v=20261204-generate-options" />
-    <script src="/static/conversation.js?v=20261201-revision-images" defer></script>
+    <link rel="stylesheet" href="/static/conversation.css?v=mobile-qr-popup" />
+    <script src="/static/conversation.js?v=mobile-qr-popup" defer></script>
     <script src="/static/sidebar-chick.js?v=20261127-toggle" defer></script>
   </head>
   <body>
     <aside class="project-sidebar" aria-label="프로젝트">
-      <a class="comic-brand" href="/" aria-label="겜만툴 홈"><img src="/static/assets/gamman-tool-logo.png" alt="겜만툴" /><span>YOUR GAME, NEXT PANEL.</span></a>
-      <button id="new-conversation" type="button">＋ 새 프로젝트</button>
-      <button id="import-conversation" type="button">↥ 프로젝트 불러오기</button>
+      <a class="comic-brand" href="/" aria-label="겜만툴 홈"><img src="/static/assets/gamman-tool-logo.png" alt="겜만툴" /></a>
+      <div class="sidebar-project-actions">
+        <button id="new-conversation" type="button" aria-label="새 프로젝트" title="새 프로젝트">NEW</button>
+        <button id="import-conversation" type="button" aria-label="프로젝트 불러오기" title="프로젝트 불러오기">LOAD</button>
+        <button id="mobile-intake-open" type="button" aria-label="모바일로 요청 받기" title="모바일로 요청 받기" aria-haspopup="dialog" aria-controls="mobile-intake-dialog" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM12 4v4m-9 4h5m4-2v4h4v-2h5m0 3v6h-4v-4h-5v4h2"/>
+          </svg>
+        </button>
+      </div>
       <p class="sidebar-label">PROJECTS / 프로젝트 대화</p>
       <nav id="project-conversations" aria-label="프로젝트 대화 목록"></nav>
       <div class="chick-lane" aria-label="선글라스를 쓰고 돌아다니는 흑백 병아리" role="img">
@@ -25,8 +32,19 @@
       </div>
       <button id="open-settings" class="settings-button" type="button">설정</button>
     </aside>
+    <dialog id="mobile-intake-dialog" aria-labelledby="mobile-intake-heading">
+      <header id="mobile-intake-titlebar">
+        <h2 id="mobile-intake-heading">모바일로 요청 받기</h2>
+        <button id="mobile-intake-close" type="button" aria-label="QR 창 닫기" title="닫기" autofocus>×</button>
+      </header>
+      <div class="mobile-intake-content">
+        <img id="mobile-intake-qr" alt="모바일 요청 페이지 QR 코드" width="192" height="192" hidden />
+        <p id="mobile-intake-status" role="status">접수 연결을 확인하는 중입니다.</p>
+        <div id="mobile-intake-link" hidden><a target="_blank" rel="noopener noreferrer">접수 페이지 열기</a></div>
+      </div>
+    </dialog>
     <main class="page-shell">
-      <div class="conversation-heading"><div><p class="section-label">GAME MAKER / WORKSPACE</p><h1 id="conversation-title">새 프로젝트</h1></div><span class="comic-stamp">MAKE IT PLAY.</span></div>
+      <div class="conversation-heading"><div><p class="section-label">GAME MAKER / WORKSPACE</p><h1 id="conversation-title">새 프로젝트</h1></div></div>
       <header class="hero">
         <img
           class="hero-logo"
@@ -199,7 +217,7 @@
             게임 장르
             <select name="genre">
               <option>플랫포머</option><option>타워 디펜스</option><option>카드</option>
-              <option>비주얼 노벨</option><option>육성 시뮬레이션</option><option>뱀서류</option>
+              <option hidden>비주얼 노벨</option><option hidden>육성 시뮬레이션</option><option>뱀서류</option>
             </select>
           </label>
           <label>
@@ -258,11 +276,19 @@
             </select>
             <small>핵심 Feature를 우선 검증합니다. 항목이 많을수록 생성 시간이 늘어납니다.</small>
           </label>
-          <label class="wide-field">
-            이미지 참고 파일 (선택, PNG/JPG, 최대 10 MiB)
-            <input id="custom-image" name="custom_image" type="file" accept="image/png,image/jpeg" />
+          <div class="wide-field reference-image-field">
+            <label for="custom-image">이미지 참고 파일 (선택, PNG/JPG, 최대 10 MiB)</label>
+            <div class="reference-image-box">
+              <img id="custom-image-preview" alt="참고 사진 미리보기" hidden />
+              <span id="custom-image-name" aria-live="polite">선택된 파일 없음</span>
+              <div class="reference-image-actions">
+                <button id="custom-image-pick" class="secondary-button" type="button">파일 선택</button>
+                <button id="custom-image-remove" class="secondary-button" type="button" hidden>제거</button>
+              </div>
+              <input id="custom-image" name="custom_image" type="file" accept="image/png,image/jpeg" aria-describedby="custom-image-help" tabindex="-1" />
+            </div>
             <small id="custom-image-help">첨부하면 이 이미지의 그림체를 분석해 선택한 스타일보다 우선 적용합니다. 캐릭터·구도는 복사하지 않습니다.</small>
-          </label>
+          </div>
           <div class="action-row wide-field">
             <button id="generate-button" class="primary-button" type="button">Generate</button>
             <button id="generation-options-toggle" class="secondary-button generation-options-gear" type="button" aria-controls="generation-options" aria-expanded="false" aria-label="생성 옵션 열기" title="생성 옵션">⚙</button>

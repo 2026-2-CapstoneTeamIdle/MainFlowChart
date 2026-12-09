@@ -10,6 +10,8 @@ from external_auth import ClaudeAuthManager, GeminiAuthManager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from mobile_intake import router as mobile_intake_router
+from mobile_intake import watch_mobile_job
 from pydantic import BaseModel, Field
 from service import (
     FeatureRejectRequest,
@@ -60,6 +62,7 @@ app = FastAPI(
     description="Local-only web shell for the MainFlowChart workflow.",
     version="1.6.0",
 )
+app.include_router(mobile_intake_router)
 app.mount("/static", LocalWebStaticFiles(directory=STATIC_ROOT), name="static")
 
 
@@ -269,7 +272,10 @@ def create_job(request: GenerationRequest) -> dict[str, object]:
     """Start the Condition-to-Feature approval phase for one generation request."""
 
     try:
-        return job_manager.create(request).snapshot()
+        job = job_manager.create(request)
+        if request.mobile_request_id:
+            watch_mobile_job(request.mobile_request_id, job)
+        return job.snapshot()
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
