@@ -1007,7 +1007,7 @@ async function startJob() {
       genre: form.get("genre"), viewpoint: form.get("viewpoint"),
       feature_checklist_count: Number(form.get("feature_checklist_count")),
       condition: form.get("condition"),
-      output_directory: document.querySelector("#output-directory").dataset.localFolder === "true" ? null : form.get("output_directory")?.trim() || null,
+      output_directory: window.mainflowRemoteClient || document.querySelector("#output-directory").dataset.localFolder === "true" ? null : form.get("output_directory")?.trim() || null,
       custom_image: await fileToPayload(await getReferenceFile()),
     };
     const job = await api("/api/jobs", { method: "POST", body: JSON.stringify(payload) });
@@ -1182,7 +1182,33 @@ document.querySelector("#toggle-log-view").addEventListener("click", () => {
 
 const focusedFeatureReviews = new Set();
 
+const clientTransfers = new Set();
+
+function clientResult(jobId, action) {
+  return api(`/client-api/${jobId}/${action}`, { method: "POST", body: "{}" });
+}
+
+function saveClientResults(job) {
+  if (!window.mainflowRemoteClient || !job.project_available || job.revision_status === "running") return;
+  if (!["completed", "failed"].includes(job.status)) return;
+  const ready = job.preview_status === "ready" && !job.preview_stale;
+  const versions = {
+    unity: JSON.stringify([job.job_id, job.revision_messages]),
+    webgl: `${job.job_id}:webgl`,
+  };
+  if (!ready) clientTransfers.delete(versions.webgl);
+  for (const kind of ready ? ["unity", "webgl"] : ["unity"]) {
+    const version = versions[kind];
+    if (clientTransfers.has(version)) continue;
+    clientTransfers.add(version);
+    clientResult(job.job_id, kind).catch(error => {
+      showToast(`클라이언트 자동 저장 실패 (${error.message})`, true);
+    });
+  }
+}
+
 function renderJob(job) {
+  saveClientResults(job);
   if (job.job_id !== currentJobId) return;
   job = window.enrichImportedJob?.(job) || job;
   const reviewKey = `${job.job_id}:${job.feature_revision || 0}`;
@@ -1368,6 +1394,11 @@ async function openUnityEditor() {
   if (!currentJobId) return;
   openUnityButton.disabled = true;
   try {
+    if (window.mainflowRemoteClient) {
+      await clientResult(currentJobId, "editor");
+      showToast("클라이언트에서 Unity Editor를 열었습니다.");
+      return;
+    }
     const result = await api(`/api/jobs/${currentJobId}/open-unity`, { method: "POST", body: "{}" });
     if (result.status === "host_bridge_required") {
       let bridgeResponse;
@@ -1399,6 +1430,10 @@ async function openProjectFolder() {
   if (!currentJobId) return;
   openProjectFolderButton.disabled = true;
   try {
+    if (window.mainflowRemoteClient) {
+      await clientResult(currentJobId, "folder");
+      return;
+    }
     const result = await api(`/api/jobs/${currentJobId}/open-project-folder`, { method: "POST", body: "{}" });
     if (result.status === "host_bridge_required") {
       let bridgeResponse;
@@ -1430,6 +1465,20 @@ async function openOrBuildPreview() {
   if (!currentJobId || !currentJob) return;
   const requestedJobId = currentJobId;
   if (currentJob.preview_status === "ready" && !currentJob.preview_stale && currentJob.preview_url) {
+    if (window.mainflowRemoteClient) {
+      const tab = window.open("/client-results/", "_blank");
+      if (!tab) { showToast("Preview 팝업을 허용해 주세요.", true); return; }
+      tab.opener = null;
+      showToast("클라이언트에 저장된 Preview를 확인하고 있습니다.");
+      try {
+        const result = await clientResult(requestedJobId, "webgl");
+        tab.location.href = result.url;
+      } catch (error) {
+        tab.close();
+        showToast(error.message, true);
+      }
+      return;
+    }
     const previewUrl = currentJob.preview_url;
     const previewWindow = window.open("about:blank", "_blank");
     if (!previewWindow) { showToast("Preview 팝업이 차단되었습니다. 브라우저에서 팝업을 허용해 주세요.", true); return; }

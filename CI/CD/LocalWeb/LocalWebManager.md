@@ -83,6 +83,28 @@ workspace/.localweb/secrets.env
 `VASTAI_INFERENCE_API_KEY`, `ELEVENLABS_API_KEY`도 사용할 수 있다. 화면에서 새 키를
 저장하지 않으면 기존 키를 덮어쓰지 않는다.
 
+## 호스트와 클라이언트 PC 분리 실행
+
+두 PC에 이 코드가 있어야 합니다. 기존 단일 PC 실행에는 아래 SSH 설정이 필요 없습니다.
+
+1. 호스트에서 Docker Desktop을 켜고 저장소 루트에서 `docker compose -f "CI/CD/LocalWeb/compose.yaml" up --build -d`를 실행합니다. `.env`를 사용하는 경우 `compose` 뒤에 `--env-file .env`를 추가합니다. 호스트에서 `http://127.0.0.1:8000/`을 열어 Unity 라이선스와 사용하는 AI 계정 또는 API 키를 설정합니다.
+2. 호스트 Windows에서 OpenSSH Server를 설치하고 `sshd`를 시작합니다. 사설망 또는 VPN에서 호스트의 SSH 포트에 클라이언트 IP만 접속할 수 있도록 방화벽을 설정합니다. LocalWeb의 8000번 포트는 호스트 루프백 설정을 그대로 사용합니다. [Windows OpenSSH Server 설치 안내](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+3. 클라이언트 PowerShell에서 호스트 계정과 사설 IP로 바꿔 아래 명령을 실행하고 창을 유지합니다.
+
+   ```powershell
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18000:127.0.0.1:8000 HOST_USER@HOST_IP
+   ```
+
+4. 클라이언트의 다른 PowerShell에서 저장소 루트로 이동한 뒤 Python 3.11로 실행합니다. 클라이언트에 Docker나 Python 패키지 설치는 필요 없습니다. 로컬 8000번 포트는 비어 있어야 합니다.
+
+   ```powershell
+   python CI/CD/LocalWeb/remote_client.py
+   ```
+
+5. 클라이언트에서 `http://127.0.0.1:8000/`을 엽니다. 작업 결과를 표시하면 Unity 소스와 완성된 WebGL을 `workspace/client-results/` 아래에 받습니다. **Editor 열기**와 **Preview 플레이**도 다운로드를 재시도할 수 있습니다. Editor는 클라이언트에 프로젝트와 동일한 버전이 필요합니다. 별도 경로에 설치했다면 클라이언트 Python 실행 전에 `$env:UNITY_EDITOR_PATH = "C:\Unity\6000.0.71f1\Editor\Unity.exe"`처럼 지정합니다.
+
+전송이 끝나면 SSH 연결이 끊겨도 클라이언트 Python 서버가 실행 중인 동안 `http://127.0.0.1:8000/client-results/`에서 저장된 WebGL을 열 수 있습니다. Unity 프로젝트는 결과 폴더의 `unity` 하위에서 Unity Hub로 열 수 있습니다. 각 전송 결과는 버전별로 보관됩니다. WebUI의 추가 수정은 호스트 원본에 적용됩니다. 클라이언트에서 변경한 Unity 폴더를 파이프라인에 넣으려면 폴더를 호스트로 복사하고 호스트 LocalWeb에서 가져오기를 실행합니다.
+
 ## Docker 실행
 
 LocalWeb의 기본 실행 방식이다. 저장소 최상위에서 실행한다.

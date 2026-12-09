@@ -684,6 +684,10 @@
   document.querySelector("#new-conversation").addEventListener("click", create);
   const importButton = document.querySelector("#import-conversation");
   importButton.addEventListener("click", async () => {
+    if (window.mainflowRemoteClient) {
+      showToast("기존 Unity 폴더 가져오기는 호스트 PC의 LocalWeb에서 실행해 주세요.", true);
+      return;
+    }
     importButton.disabled = true;
     try {
       const response = await fetch("http://127.0.0.1:8769/choose-project-folder", {

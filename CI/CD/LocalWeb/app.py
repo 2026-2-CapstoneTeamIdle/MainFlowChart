@@ -452,6 +452,21 @@ def redirect_preview(project_id: str) -> RedirectResponse:
     return RedirectResponse(url=f"/preview/{project_id}/", status_code=307)
 
 
+@app.get("/api/preview/{project_id}/files")
+def preview_files(project_id: str) -> dict[str, list[str]]:
+    try:
+        folder = resolve_webgl_preview_file(project_id).parent
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return {
+        "files": sorted(
+            path.relative_to(folder).as_posix()
+            for path in folder.rglob("*")
+            if path.is_file() and path.resolve().is_relative_to(folder)
+        )
+    }
+
+
 @app.get("/preview/{project_id}/", include_in_schema=False)
 def preview_index(project_id: str) -> FileResponse:
     """Serve the generated WebGL player shell."""
